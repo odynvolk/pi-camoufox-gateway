@@ -387,8 +387,14 @@ export function readTool(deps: ReadToolDeps) {
       }
       // A region `SnapshotResult` over the region text, so the pagination fields speak region
       // coordinates and the stored entry replays them without a special case in `outcomeFrom`.
+      // A window at this call's offset, the way `/snapshot` returns one: `extractText` slices from
+      // 0 (the page path's offset is applied by the gateway), so a continuation is a shorter window,
+      // not a deeper slice of the same one — and the offset is part of the key, so each window stores
+      // under its own entry, as the page's windows do.
+      const offset = params.offset ?? 0;
+      const regionWindow = text.slice(offset);
       return {
-        snapshot: { url: snapshot.url, text, refsCount: 0, truncated: false, totalChars: text.length, hasMore: false, nextOffset: text.length },
+        snapshot: { url: snapshot.url, text: regionWindow, refsCount: 0, truncated: false, totalChars: text.length, hasMore: false, nextOffset: offset + regionWindow.length },
         hit: true,
       };
     } catch (error) {
@@ -726,19 +732,26 @@ export function readTool(deps: ReadToolDeps) {
           producedPage = page;
           meta = page.meta;
           fallbackUrl = page.fallbackUrl;
-          return page.snapshot;
+          // The note is a fact about the value, so it travels with it: a sharer of this navigation
+          // never ran this closure, and would otherwise read a degraded full page as scoped text.
+          return page.meta.regionNote === undefined
+            ? page.snapshot
+            : { ...page.snapshot, regionNote: page.meta.regionNote };
         },
         config.cache.pageMs,
         // The bound rides into `run` too, or the ask is betrayed: the lookup above has just missed, and
         // `run` would answer from its own internal hit with the very page this caller said was too old.
         { shouldStore: (value) => worthStoring(value as SnapshotResult, producedPage), ...bound },
-      )) as SnapshotResult;
+      )) as SnapshotResult & { regionNote?: string };
       // No age here: what came back came from a navigation this call paid for — or from one it shared,
       // which `run` serves without dating anything. Either way there is no stored page behind the answer
       // for an age to describe.
       return outcomeFrom(snapshot, params, {
         fallbackUrl,
         ...meta,
+        // The note is read from the value, not the per-call closure, so the producer and any sharer
+        // of this navigation report the same string — or none.
+        ...(snapshot.regionNote === undefined ? {} : { regionNote: snapshot.regionNote }),
         fromCache: false,
         ...(rejectedAgeMs === undefined ? {} : { staleSkippedMs: rejectedAgeMs }),
         refetched: producedHere,
