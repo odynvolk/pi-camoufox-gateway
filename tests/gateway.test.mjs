@@ -1046,6 +1046,133 @@ test("waitFor still propagates a tab that vanished underneath us", async (t) => 
   expectError(error, "tab_not_found");
 });
 
+/**
+ * A client whose `/evaluate` answer is scripted, with the attempts counted at the transport.
+ *
+ * The fake gateway grows its `/evaluate` route in U2; the evaluate answer shapes the client must
+ * survive — hit, engine `{ok:false}`, hang, refusal — are reachable until then only through
+ * `fetchImpl`, the same device as the raw-client tests above. Counting at the transport is what lets
+ * the budget tests assert attempts rather than outcomes: `retry: "never"` is a claim about traffic.
+ */
+function evaluateClient(options = {}) {
+  const evaluate = { attempts: 0, last: undefined };
+  const client = createGatewayClient({
+    baseUrl: BASE,
+    timeoutMs: 2_000,
+    fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (!path.endsWith("/evaluate")) return new Response("{}", { status: 200 });
+      evaluate.attempts += 1;
+      evaluate.last = { path, method: init.method, body: init.body ? JSON.parse(init.body) : undefined };
+      if (options.hangs) return new Promise(() => {});
+      if (options.refuse) throw Object.assign(new Error(options.refuse), { code: "ECONNREFUSED" });
+      return new Response(JSON.stringify(options.body ?? { ok: true, result: "the article text" }), {
+        status: options.status ?? 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+    ...options.client,
+  });
+  return { client, evaluate };
+}
+
+// U1 transports an expression; the repo's template is U3's to own. This is a stand-in with the
+// same shape so the body assertions pin the transport, not a particular template.
+const REGION_EXPRESSION = "document.querySelector('article')?.innerText";
+
+test("evaluate posts userId and expression to the evaluate endpoint and reports the result", async () => {
+  const { client, evaluate } = evaluateClient();
+
+  const outcome = await client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION });
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.result, "the article text");
+  assert.equal(evaluate.last.method, "POST");
+  assert.equal(evaluate.last.path, "/tabs/tab-7/evaluate");
+  // Exactly the two contract fields — a `tabId` or `timeout` added to the body fails this and the
+  // recorded-contract suite, which is the point: the fixture declares only `{ userId, expression }`.
+  assert.deepEqual(evaluate.last.body, { userId: "u1", expression: REGION_EXPRESSION });
+});
+
+test("a hung evaluate costs one deadline, not two", async () => {
+  // B.11: a POST without an explicit `retry` inherits the default budget, and a timeout is retryable,
+  // so a hung gateway would charge this optional call two full `timeoutMs` figures. The `waitFor`
+  // argument verbatim: we degrade anyway, so a retry only doubles the latency the caller paid.
+  const { client, evaluate } = evaluateClient({ hangs: true, client: { timeoutMs: 100 } });
+
+  const startedAt = Date.now();
+  const outcome = await client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.skipped, /did not respond within 100ms/u);
+  assert.equal(evaluate.attempts, 1, "a timeout already spent the deadline; the retry budget may not spend it again");
+  assert.ok(elapsedMs < 200, `a hung evaluate cost ${elapsedMs}ms against a 100ms deadline — that is two deadlines`);
+});
+
+test("an evaluate answering { ok: false } reaches the caller instead of the wall classifier", async () => {
+  // Lose `tolerateNotOk` and this body goes through `gatewayBodyError`, whose /consent|captcha/i match
+  // turns an engine's own refusal into a `consent_wall` throw — a mislabelled wall on a page the read
+  // already holds, and an exception where every other evaluate failure is a value.
+  const { client } = evaluateClient({ body: { ok: false, error: "page presented a captcha interstitial" } });
+
+  const outcome = await client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION });
+
+  assert.equal(outcome.ok, false, "ok:false is an answer, not a failure");
+  assert.equal(outcome.error, "page presented a captcha interstitial", "the engine's own reason survives for the caller to read");
+});
+
+test("evaluate on a gateway with no evaluate route says so instead of failing", async (t) => {
+  // The fake has no /evaluate route until U2, so this is the genuine older-gateway 404 — the same
+  // `Cannot POST` shape a pre-1.x gateway answers, not a fake standing in for itself.
+  const { fake, client } = clientWith(t);
+  const { tabId } = await openTab(t, client, "u1", "https://example.com");
+
+  const outcome = await client.evaluate({ userId: "u1", tabId, expression: REGION_EXPRESSION });
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.skipped, "gateway has no /evaluate route");
+  assert.equal(fake.state.calls.filter((c) => c.path.endsWith("/evaluate")).length, 1, "a missing route is not retried");
+});
+
+test("a 409, a 503, and an unreachable gateway each degrade to a caller-inspectable skip", async () => {
+  // The recorded contract advises "caller should retry" for the 409 and the 503. Knowingly traded
+  // for the degrade: the read already holds the page this evaluate only decorates, so a retry
+  // doubles the latency of an answer we are going to degrade on either way. One attempt each.
+  const rows = [
+    { label: "409", status: 409, body: { error: "Page navigated while evaluating" }, expect: /409|navigated/iu },
+    { label: "503", status: 503, body: { error: "Browser session expired" }, expect: /503|expired/iu },
+    { label: "unreachable", refuse: "connect ECONNREFUSED", expect: /cannot reach the gateway/iu },
+  ];
+
+  for (const row of rows) {
+    const { client, evaluate } = evaluateClient(row);
+
+    const outcome = await client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION });
+
+    assert.equal(outcome.ok, false, row.label);
+    assert.match(outcome.skipped, row.expect, `${row.label} lost its reason on the way out`);
+    assert.equal(evaluate.attempts, 1, `${row.label} was attempted more than once`);
+  }
+});
+
+test("an aborted caller aborts the evaluate instead of degrading", async () => {
+  // The one evaluate failure that is not a degrade: a cancelled tool call must cancel, not quietly
+  // return a full page as if scoping had merely been skipped.
+  const { client, evaluate } = evaluateClient();
+  const cancelled = new AbortController();
+  cancelled.abort();
+
+  const error = expectError(
+    await client
+      .evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION, signal: cancelled.signal })
+      .catch((e) => e),
+    "aborted",
+  );
+  assert.match(error.message, /cancel/iu);
+  assert.equal(evaluate.attempts, 0, "the request never left with a dead signal attached");
+});
+
 test("each client enforces the policy it was constructed with", async (t) => {
   const { fake, client } = clientWith(t);
   const guarded = createGatewayClient({

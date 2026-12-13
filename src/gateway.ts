@@ -86,6 +86,26 @@ export interface WaitOutcome {
   skipped?: string;
 }
 
+export interface EvaluateOutcome {
+  /**
+   * True when the gateway reports the evaluation ran. A gateway that omits `ok` counts as success,
+   * as with `waitFor`: the value to judge is `result`, and a missing field is not evidence of failure.
+   */
+  ok: boolean;
+  /**
+   * The engine's value, passed through untouched. The contract types it as anything — the caller
+   * decides what is a hit, so the transport invents nothing and rejects nothing here.
+   */
+  result?: unknown;
+  /** The engine's own reason for an `{ ok: false }` answer, kept for the caller to classify. */
+  error?: string;
+  /**
+   * Set when the evaluation could not be performed at all — no route, a hang, a refusal — so the
+   * caller degrades with a note instead of losing what it already fetched.
+   */
+  skipped?: string;
+}
+
 export interface GatewayStatus {
   ok: boolean;
   enabled?: boolean;
@@ -172,6 +192,7 @@ export const ENDPOINTS = {
   snapshot: { method: "GET", path: "/tabs/{tabId}/snapshot" },
   wait: { method: "POST", path: "/tabs/{tabId}/wait" },
   extract: { method: "POST", path: "/tabs/{tabId}/extract" },
+  evaluate: { method: "POST", path: "/tabs/{tabId}/evaluate" },
   closeTab: { method: "DELETE", path: "/tabs/{tabId}" },
   deleteSession: { method: "DELETE", path: "/sessions/{userId}" },
 } as const;
@@ -599,6 +620,53 @@ export class GatewayClient {
           return { ok: false, skipped: "gateway has no /wait route" };
         }
         if (error.code === "timeout" || error.code === "gateway_error") {
+          return { ok: false, skipped: error.message };
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Run an expression in the page and hand the answer back for the caller to judge.
+   *
+   * `waitFor`-shaped, not `extract`-shaped (B.11): an enhancement whose failure must never cost what
+   * the caller already holds. `retry: "never"` — a hung gateway costs one `timeoutMs`, not two, and
+   * we degrade on the answer anyway. `tolerateNotOk` so an engine's `{ok:false}` reason reaches the
+   * caller as data instead of going through `gatewayBodyError`'s wall match, which would mislabel an
+   * engine refusal as a `consent_wall`. 409/503/unreachable are the same degrade: the contract's
+   * "caller should retry" is traded for the page already in hand — a retry only doubles the latency
+   * of an answer we degrade on. Only `aborted` (and a vanished tab) may throw.
+   */
+  async evaluate(params: {
+    userId: string;
+    tabId: string;
+    expression: string;
+    signal?: AbortSignal;
+  }): Promise<EvaluateOutcome> {
+    try {
+      const body = await this.requestJson<Record<string, unknown>>("POST", endpointPath("evaluate", { tabId: params.tabId }), {
+        userId: params.userId,
+        body: { userId: params.userId, expression: params.expression },
+        signal: params.signal,
+        tolerateNotOk: true,
+        retry: "never",
+      });
+      const ok = body.ok === undefined ? true : body.ok === true;
+      return {
+        ok,
+        result: body.result,
+        ...(typeof body.error === "string" ? { error: body.error } : {}),
+      };
+    } catch (error) {
+      if (error instanceof GatewayError) {
+        if (error.code === "gateway_error" && isRouteMissing(error)) {
+          return { ok: false, skipped: "gateway has no /evaluate route" };
+        }
+        // Degrade, don't throw: the caller holds the page this only decorates. `gateway_error` covers
+        // the mapped 409 and 503; `gateway_unreachable` joins `waitFor`'s list because a dead gateway
+        // is the same "not performed" fact the caller will word into a note.
+        if (error.code === "timeout" || error.code === "gateway_error" || error.code === "gateway_unreachable") {
           return { ok: false, skipped: error.message };
         }
       }
