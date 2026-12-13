@@ -1123,9 +1123,9 @@ test("an evaluate answering { ok: false } reaches the caller instead of the wall
 });
 
 test("evaluate on a gateway with no evaluate route says so instead of failing", async (t) => {
-  // The fake has no /evaluate route until U2, so this is the genuine older-gateway 404 — the same
-  // `Cannot POST` shape a pre-1.x gateway answers, not a fake standing in for itself.
-  const { fake, client } = clientWith(t);
+  // The knob is the older gateway: with the route off, the fake answers its bottom `Cannot POST`
+  // 404 — the same shape a pre-1.x gateway answers.
+  const { fake, client } = clientWith(t, { evaluateRoute: false });
   const { tabId } = await openTab(t, client, "u1", "https://example.com");
 
   const outcome = await client.evaluate({ userId: "u1", tabId, expression: REGION_EXPRESSION });
