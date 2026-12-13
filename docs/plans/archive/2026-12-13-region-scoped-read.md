@@ -1,6 +1,6 @@
 # Plan: `camoufox_read` gains `region: "article"` — the content region, not the chrome
 
-> Status: executing
+> Status: done
 
 **Branch:** `feat/read-region-scoping`
 **Date:** 2026-12-13
