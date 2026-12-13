@@ -48,7 +48,7 @@ export function createFakeGateway(options = {}) {
     waitRoute: true, // false simulates a gateway with no POST /tabs/{id}/wait
     evaluateRoute: true, // false simulates a gateway with no POST /tabs/{id}/evaluate
     evaluateMisses: false, // true answers { ok: true, result: null }: the page has no region
-    evaluateError: null, // string: the engine refused the expression, e.g. "SecurityError: ..."
+    evaluateError: null, // string: the engine refused, e.g. "SecurityError: ..."; "" answers the bare {ok:false} the recorded contract declares
     evaluateHangsForMs: 0, // the gateway holds /evaluate past our per-request deadline, ignoring its own timeout
     waitSelectorMisses: false, // true answers { ok: false }: the selector never appeared
     waitError: null, // string: the gateway refused the wait, e.g. "Invalid selector"
@@ -306,7 +306,9 @@ export function createFakeGateway(options = {}) {
       // registered url, and U3 pins the call body in the call log instead.
       if (state.evaluateRoute && method === "POST" && sub === "/evaluate") {
         if (state.evaluateHangsForMs) await sleep(state.evaluateHangsForMs);
-        if (state.evaluateError) return json({ ok: false, error: state.evaluateError, tabId });
+        if (state.evaluateError !== null) {
+          return json(state.evaluateError === "" ? { ok: false, tabId } : { ok: false, error: state.evaluateError, tabId });
+        }
         if (state.evaluateMisses) return json({ ok: true, result: null });
         // No invention: a url nobody registered has no region, and a live `?.innerText` miss is
         // `{ok:true, result:null}` — not an error, not a 404.

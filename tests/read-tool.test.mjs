@@ -1505,6 +1505,17 @@ test("an engine refusal costs the region and not the read, once", async (t) => {
   assert.equal(evaluateCalls(fake).length, 1, "the answer we degrade on is not worth a retry");
 });
 
+test("a reasonless refusal says the engine did not answer, not that the page has no article", async (t) => {
+  const { fake, tool } = regionSetup(t, { evaluateError: "" });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u);
+  assert.match(out.regionNote, /region "article" did not answer/u);
+  assert.doesNotMatch(out.regionNote, /was not found on this page/u, "a reasonless no is not evidence about the page");
+  assert.equal(evaluateCalls(fake).length, 1, "the answer we degrade on is not worth a retry");
+});
+
 test("a gateway that hangs on /evaluate costs one deadline and a note", async (t) => {
   const { fake, tool } = regionSetup(t, { evaluateHangsForMs: 500, client: { timeoutMs: 60 } });
 

@@ -153,8 +153,8 @@ test("every body the client sends is one the recorded contract accepts", async (
   // out. The one field where both names are plausible, so the one worth pinning from the spec side.
   await client.waitFor({ userId, tabId: tab.tabId, selector: "h1", timeoutMs: 250 });
   await client.extract({ userId, tabId: tab.tabId, schema: { type: "object", properties: { t: { type: "string" } } } });
-  // The body is recorded before routing, so the fake's missing /evaluate route (until U2) cannot hide
-  // a malformed body: this checks what left the client, and evaluate degrades on that 404 anyway.
+  // The body is recorded before routing, so this checks what left the client no matter what the
+  // fake answers afterwards.
   await client.evaluate({ userId, tabId: tab.tabId, expression: "document.querySelector('article')?.innerText" });
 
   const withBodies = bodiesOf(fake);

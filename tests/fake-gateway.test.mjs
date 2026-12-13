@@ -110,6 +110,15 @@ test("evaluateError hands the engine's refusal back as data, not as a thrown sta
   assert.deepEqual(body, { ok: false, error: "SecurityError: expression refused", tabId });
 });
 
+test("evaluateError of the empty string answers the bare refusal the recorded contract declares", async (t) => {
+  const fake = createFakeGateway({ evaluateError: "" });
+  const tabId = await openTab(fake, "u1", "https://article.test/post");
+
+  const { status, body } = await evaluate(fake, "u1", tabId, TEMPLATE);
+  assert.equal(status, 200);
+  assert.deepEqual(body, { ok: false, tabId });
+});
+
 test("evaluateHangsForMs holds the request before answering", async (t) => {
   const fake = createFakeGateway({
     regionContents: new Map([["https://article.test/post", ARTICLE]]),

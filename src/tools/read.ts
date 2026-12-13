@@ -373,10 +373,14 @@ export function readTool(deps: ReadToolDeps) {
       const evaluated = await client.evaluate({ userId, tabId, expression: REGION_EXPRESSION, signal: params.signal });
       if (evaluated.skipped) return { snapshot, hit: false, note: `region "${token}" was not performed: ${evaluated.skipped}` };
       if (!evaluated.ok) {
+        // The contract declares no error field: a reasonless `{ok:false}` is a fact about the engine
+        // staying silent, not about the page having no article — only the null family may say "not found".
         return {
           snapshot,
           hit: false,
-          note: evaluated.error ? `region "${token}" was refused: ${evaluated.error}` : `region "${token}" was not found on this page`,
+          note: evaluated.error
+            ? `region "${token}" was refused: ${evaluated.error}`
+            : `region "${token}" did not answer: the engine said no without a reason`,
         };
       }
       // The contract types `result` as anything: null, "", whitespace-only and non-strings are all
