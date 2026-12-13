@@ -25,6 +25,22 @@ export interface ReadToolDeps {
   userId: string;
 }
 
+/** The closed region vocabulary. v1 has exactly one token; anything else is refused at the guard. */
+export const REGION_NAMES = ["article"] as const;
+export type RegionName = (typeof REGION_NAMES)[number];
+
+/**
+ * The repo-owned expression behind `region: "article"` — the only text the token ever runs.
+ *
+ * Priority `article` → `[role=main]` → `main`, first non-empty match in document order; a
+ * whitespace-only match counts as no match, and a miss is `null` (plain DOM text via `innerText`,
+ * no markdown reconstruction). ADR-0004: the client's `evaluate` accepts any expression by
+ * design; this constant plus the call-recording test are what pins it, and a second call site
+ * of `client.evaluate` amends the ADR.
+ */
+export const REGION_EXPRESSION =
+  "(() => { for (const selector of ['article', '[role=main]', 'main']) { for (const node of document.querySelectorAll(selector)) { const text = node?.innerText; if (typeof text === 'string' && text.trim() !== '') return text; } } return null; })()";
+
 export interface ReadParams {
   url: string;
   maxChars?: number;
@@ -33,6 +49,8 @@ export interface ReadParams {
   waitFor?: string;
   /** JSON Schema with `x-ref` hints; requires a snapshot first, which this tool does for you. */
   schema?: Record<string, unknown>;
+  /** Closed token: scope the read to the DOM content region. v1 accepts only `"article"`. */
+  region?: RegionName;
   /** Ignore the page cache and navigate. Otherwise a page is served from it for `cache.pageMs`. */
   fresh?: boolean;
   /**
@@ -65,6 +83,8 @@ export interface ReadOutcome {
   waitForRequested?: boolean;
   /** What a `waitFor` did not achieve, in words the model can act on. Absent when it worked. */
   waitNote?: string;
+  /** Why the `region` scoping did not happen — miss, refusal, unavailable. Absent when it did. */
+  regionNote?: string;
   /** Served from the page cache: no tab was opened, so nothing about this page was re-fetched. */
   fromCache?: boolean;
   /**
@@ -254,12 +274,13 @@ function isCountUsable(value: unknown, minimum: number): value is number {
  * The fragment is deliberately preserved. Dropping it would collapse `#/list` and `#/detail` on a
  * hash-routed SPA into one entry, and then serve one in place of the other.
  */
-function pageCacheKey(url: string, offset: number | undefined): string {
+function pageCacheKey(url: string, offset: number | undefined, region: RegionName | undefined): string {
   // Parsed rather than used raw, which folds host case, the default port, and a bare host's trailing
   // slash. It does not fold the FQDN terminator — `http://Host./` and `http://Host/` stay two entries
   // — and that only costs a missed hit, because the guard re-checks the stored destination, never the
-  // key.
-  return `read:${new URL(url).href}:${offset ?? 0}`;
+  // key. The region segment keeps a scoped entry from ever answering a whole-page caller (and back);
+  // the `full` sentinel is written here once, so the two can never collide through a second site.
+  return `read:${new URL(url).href}:${offset ?? 0}:${region ?? "full"}`;
 }
 
 export function readTool(deps: ReadToolDeps) {
@@ -334,6 +355,49 @@ export function readTool(deps: ReadToolDeps) {
     });
   }
 
+  /** What one region attempt yielded: what to report, whether it was a hit, and the note if not. */
+  type RegionAttempt = { snapshot: SnapshotResult; hit: boolean; note?: string };
+
+  /**
+   * The `region` attempt, in the `waitFor` note posture with one deliberate difference.
+   *
+   * Propagate **only `aborted`**: evaluate runs post-settle, so the page is already held — unlike
+   * `waitFor`, where a vanished tab means there is nothing left to read, here it only costs the
+   * enhancement. `timeout`, route-missing, `gateway_unreachable`, 409, 503 and `tab_not_found` (the
+   * tab-gone-after-snapshot race) therefore all degrade to the page in hand. Do not "fix" this list
+   * back into `waitFor`'s; the order of the two calls is why they differ.
+   */
+  async function attemptRegion(tabId: string, snapshot: SnapshotResult, params: ReadParams): Promise<RegionAttempt> {
+    const token = params.region as string;
+    try {
+      const evaluated = await client.evaluate({ userId, tabId, expression: REGION_EXPRESSION, signal: params.signal });
+      if (evaluated.skipped) return { snapshot, hit: false, note: `region "${token}" was not performed: ${evaluated.skipped}` };
+      if (!evaluated.ok) {
+        return {
+          snapshot,
+          hit: false,
+          note: evaluated.error ? `region "${token}" was refused: ${evaluated.error}` : `region "${token}" was not found on this page`,
+        };
+      }
+      // The contract types `result` as anything: null, "", whitespace-only and non-strings are all
+      // misses — the client-side check the fake's honest `{ok:true, result:null}` shape demands.
+      const text = evaluated.result;
+      if (typeof text !== "string" || text.trim() === "") {
+        return { snapshot, hit: false, note: `region "${token}" was not found on this page` };
+      }
+      // A region `SnapshotResult` over the region text, so the pagination fields speak region
+      // coordinates and the stored entry replays them without a special case in `outcomeFrom`.
+      return {
+        snapshot: { url: snapshot.url, text, refsCount: 0, truncated: false, totalChars: text.length, hasMore: false, nextOffset: text.length },
+        hit: true,
+      };
+    } catch (error) {
+      if (error instanceof GatewayError && error.code === "aborted") throw error;
+      const reason = error instanceof GatewayError ? error.message : String(error);
+      return { snapshot, hit: false, note: `region "${token}" was not performed: ${reason}` };
+    }
+  }
+
   /**
    * Shape a snapshot into the outcome. One place on purpose: a page served from cache and a page
    * freshly navigated to must not disagree about what they report.
@@ -348,6 +412,9 @@ export function readTool(deps: ReadToolDeps) {
       settledInMs: number;
       stalledAtDeadline: boolean;
       waitNote?: string;
+      regionNote?: string;
+      /** The snapshot whose size decides the thin note: the page, when the read slices region text. */
+      thinBasis?: SnapshotResult;
       extracted?: Record<string, unknown>;
       fromCache: boolean;
       /** The entry's own age, from the reader that dates what it returns. Only ever set with `fromCache`. */
@@ -365,7 +432,9 @@ export function readTool(deps: ReadToolDeps) {
     const budget = Math.min(wanted, read.maxCharsCeiling);
     const cappedAt = wanted > read.maxCharsCeiling ? read.maxCharsCeiling : undefined;
     const sliced: ExtractedText = extractText(snapshot, { maxChars: budget, offset: params.offset });
-    const isThin = thin(snapshot);
+    // Thinness is a fact about the render, and the settle loop measured the whole page; judging the
+    // region text instead would call a short complete article "not yet rendered".
+    const isThin = thin(meta.thinBasis ?? snapshot);
 
     return {
       url: snapshot.url || meta.fallbackUrl,
@@ -381,6 +450,7 @@ export function readTool(deps: ReadToolDeps) {
       ...(isThin && (meta.polled || params.waitFor) ? { thinAfterWait: true } : {}),
       ...(params.waitFor ? { waitForRequested: true } : {}),
       ...(meta.waitNote ? { waitNote: meta.waitNote } : {}),
+      ...(meta.regionNote ? { regionNote: meta.regionNote } : {}),
       ...(meta.fromCache ? { fromCache: true } : {}),
       // An age is a claim about a stored page and nothing else: a navigation has none to make, and
       // neither has a caller riding someone else's navigation. Gated on the cache claim so the two can
@@ -396,7 +466,14 @@ export function readTool(deps: ReadToolDeps) {
   }
 
   /** What a fresh navigation cost. Absent from a cache hit, because on that path nothing was waited for. */
-  type FetchMeta = { polled: boolean; settledInMs: number; stalledAtDeadline: boolean; waitNote?: string };
+  type FetchMeta = {
+    polled: boolean;
+    settledInMs: number;
+    stalledAtDeadline: boolean;
+    waitNote?: string;
+    regionNote?: string;
+    thinBasis?: SnapshotResult;
+  };
 
   /**
    * Everything a page costs to fetch: open, the optional selector wait, the settle loop, wall
@@ -404,7 +481,15 @@ export function readTool(deps: ReadToolDeps) {
    */
   async function navigate(
     params: ReadParams,
-  ): Promise<{ snapshot: SnapshotResult; fallbackUrl: string; extracted?: Record<string, unknown>; meta: FetchMeta }> {
+  ): Promise<{
+    snapshot: SnapshotResult;
+    /** The full-page snapshot, which the store rule judges even when the region one is reported. */
+    full: SnapshotResult;
+    regionHit: boolean;
+    fallbackUrl: string;
+    extracted?: Record<string, unknown>;
+    meta: FetchMeta;
+  }> {
     params.onProgress?.(`opening ${params.url}`);
     const tab = await client.openTab({ userId, url: params.url, signal: params.signal });
     let waitNote: string | undefined;
@@ -453,11 +538,28 @@ export function readTool(deps: ReadToolDeps) {
         }
       }
 
+      // The region attempt runs after the settle loop and the wall check — a skeleton's `<article>` is
+      // not the article, and a refused page gets no enhancement — and before any store decision.
+      let region: RegionAttempt | undefined;
+      if (params.region) {
+        params.onProgress?.(`extracting the ${params.region} region`);
+        region = await attemptRegion(tab.tabId, snapshot, params);
+      }
+
       return {
-        snapshot,
+        snapshot: region ? region.snapshot : snapshot,
+        full: snapshot,
+        regionHit: region?.hit === true,
         fallbackUrl: tab.url,
         ...(extracted ? { extracted } : {}),
-        meta: { polled, settledInMs, stalledAtDeadline, ...(waitNote ? { waitNote } : {}) },
+        meta: {
+          polled,
+          settledInMs,
+          stalledAtDeadline,
+          ...(waitNote ? { waitNote } : {}),
+          ...(region?.note ? { regionNote: region.note } : {}),
+          ...(region ? { thinBasis: snapshot } : {}),
+        },
       };
     } finally {
       await client.closeTabQuietly({ userId, tabId: tab.tabId });
@@ -490,9 +592,29 @@ export function readTool(deps: ReadToolDeps) {
     // measuring `?? 0` closes nothing that the guard above leaves open — the difference is that the
     // budget falls back to a config value nothing validated.
     assertOffsetUsable(params.offset ?? 0);
+    // The closed-token guard, in `search.ts`'s engine posture: the TypeBox literal describes, this
+    // holds. Case and whitespace variants are refusals, not normalisations — a token the caller has
+    // to get right is a token they must be told they got wrong.
+    const region = params.region ?? undefined;
+    if (region !== undefined && !(REGION_NAMES as readonly string[]).includes(region)) {
+      throw new GatewayError(
+        "unsupported",
+        `unknown region ${describeArgument(region)} — known: ${REGION_NAMES.map((name) => `"${name}"`).join(", ")}, ` +
+          "or omit it to read the whole page",
+      );
+    }
     // Before anything is fetched or cached: a schema with no refs to fill is not a question a page —
     // fresh or stored — could answer.
     if (params.schema) assertSchemaUsable(params.schema);
+    // Scoped DOM text carries no refs, and refs are what a schema is answered against, so the pair
+    // has no answer: refused the way `fresh`+`maxAgeMs` is — name both, say why, name the remedy.
+    if (region !== undefined && params.schema) {
+      throw new GatewayError(
+        "unsupported",
+        '"region" and "schema" cannot be combined — refs come from the whole page, so a scoped read cannot ' +
+          'answer a schema. Drop one: read with "schema" unscoped, or read the region and extract on a later full read',
+      );
+    }
     // The same placement, for the same reason: a tolerance the comparison cannot order is not a bound,
     // and one that cannot be honoured has no answer worth a lookup or a round trip.
     if (params.maxAgeMs !== undefined) {
@@ -513,10 +635,23 @@ export function readTool(deps: ReadToolDeps) {
     // One bound, built once, for both readers of the entry: the lookup below and `run`'s own internal hit.
     const bound = params.maxAgeMs !== undefined ? { maxAgeMs: params.maxAgeMs } : undefined;
 
+    /**
+     * The store rule for this call's key, spelled once because two write sites use it. A plain read
+     * passes today's bar. A region entry stores iff (a) the underlying full snapshot passes that bar
+     * and (b) the template returned non-empty text — the settle loop already proved the page finished
+     * rendering, so a genuinely short article is not re-judged against `read.settleMinChars`. A
+     * degraded region read stores nothing: what it returned is the full page under a region key,
+     * and that is "Failures are never stored." in region clothing.
+     */
+    function worthStoring(value: SnapshotResult, page?: { full: SnapshotResult; regionHit: boolean }): boolean {
+      if (region === undefined) return storable(value);
+      return page?.regionHit === true && storable(page.full);
+    }
+
     // A stored snapshot can only answer a plain read. Extraction needs refs, which die at the next
     // navigation, and a `waitFor` is a question a page fetched earlier cannot answer. Neither reads
     // nor writes: a stored page must not claim a wait it never performed, or refs it never had.
-    const key = !params.schema && !params.waitFor ? pageCacheKey(params.url, params.offset) : undefined;
+    const key = !params.schema && !params.waitFor ? pageCacheKey(params.url, params.offset, region) : undefined;
 
     // `fresh` skips the lookup, not the write-back. The page it fetches is strictly more current than
     // the one stored, and leaving the older entry behind would make the next plain read serve a body
@@ -577,6 +712,10 @@ export function readTool(deps: ReadToolDeps) {
       // the same reason: `run` returns a sharer without ever calling this closure, and a re-fetch is a
       // thing a sharer did not do.
       let producedHere = false;
+      // The produced page, kept for `shouldStore`: the region rule judges the full snapshot, which
+      // the stored value itself no longer is on a hit. `run` calls `shouldStore` only after `produce`
+      // resolved, so the closure is filled whenever it is read.
+      let producedPage: { full: SnapshotResult; regionHit: boolean } | undefined;
       // The cache is heterogeneous by design, so both directions cast — the same convention
       // `resolve.ts` uses on it.
       const snapshot = (await deps.cache.run(
@@ -584,6 +723,7 @@ export function readTool(deps: ReadToolDeps) {
         async () => {
           producedHere = true;
           const page = await navigate(params);
+          producedPage = page;
           meta = page.meta;
           fallbackUrl = page.fallbackUrl;
           return page.snapshot;
@@ -591,7 +731,7 @@ export function readTool(deps: ReadToolDeps) {
         config.cache.pageMs,
         // The bound rides into `run` too, or the ask is betrayed: the lookup above has just missed, and
         // `run` would answer from its own internal hit with the very page this caller said was too old.
-        { shouldStore: (value) => storable(value as SnapshotResult), ...bound },
+        { shouldStore: (value) => worthStoring(value as SnapshotResult, producedPage), ...bound },
       )) as SnapshotResult;
       // No age here: what came back came from a navigation this call paid for — or from one it shared,
       // which `run` serves without dating anything. Either way there is no stored page behind the answer
@@ -606,7 +746,7 @@ export function readTool(deps: ReadToolDeps) {
     }
 
     const page = await navigate(params);
-    if (key && storable(page.snapshot)) {
+    if (key && worthStoring(page.snapshot, page)) {
       deps.cache.set(key, page.snapshot, config.cache.pageMs);
     }
 

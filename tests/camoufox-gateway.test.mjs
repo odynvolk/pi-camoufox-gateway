@@ -212,7 +212,7 @@ test("the parameter objects match what README documents", () => {
   const { byName } = registered();
 
   assert.deepEqual(Object.keys(byName.camoufox_search.parameters.properties).sort(), ["engine", "n", "query", "resolve"]);
-  assert.deepEqual(Object.keys(byName.camoufox_read.parameters.properties).sort(), ["fresh", "maxAgeMs", "maxChars", "offset", "schema", "url", "waitFor"]);
+  assert.deepEqual(Object.keys(byName.camoufox_read.parameters.properties).sort(), ["fresh", "maxAgeMs", "maxChars", "offset", "region", "schema", "url", "waitFor"]);
 
   // Making a key optional is a contract change the model cannot see; only `query` and `url` need
   // to be supplied.

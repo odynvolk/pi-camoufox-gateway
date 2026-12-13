@@ -71,7 +71,7 @@ Searches through the browser and returns ranked titles, urls and snippets.
 - `resolve: true` turns Google's `google.com/goto?url=…` wrappers into final urls. It costs one
   extra page load per result and runs at most three tabs at a time, so it is off by default.
 
-### `camoufox_read(url, maxChars?, offset?, waitFor?, schema?, fresh?, maxAgeMs?)`
+### `camoufox_read(url, maxChars?, offset?, waitFor?, schema?, region?, fresh?, maxAgeMs?)`
 
 Loads a page in the browser and returns its text.
 

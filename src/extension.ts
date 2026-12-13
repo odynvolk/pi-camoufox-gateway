@@ -73,6 +73,8 @@ export interface ReadToolArgs {
   /** Hold for this selector before reading, for content the settle heuristic would miss. */
   waitFor?: string;
   schema?: Record<string, unknown>;
+  /** Closed token: return the DOM content region instead of the whole page. v1: only "article". */
+  region?: "article";
   /** Bypass the page cache. */
   fresh?: boolean;
   /** Accept a cached page younger than this, in whole ms — `0` therefore always navigates. Refused alongside `fresh`, which is strictly stronger. */
@@ -99,6 +101,7 @@ export const READ_DESCRIPTION =
   "Read a web page through a Camoufox browser gateway so JavaScript-rendered pages work. " +
   "Thin pages are re-snapshotted until they stop growing; pass waitFor (a CSS selector) for content that renders late. " +
   "Returns page text (bounded, use offset to continue) and optionally a JSON-Schema extraction. " +
+  "Pass region:\"article\" to get just the content region (nav, footers and banners excluded); a page with no recognisable article returns the full page with a note. " +
   "Pages are cached for a few minutes; pass fresh:true when you need the page as it is now, or maxAgeMs when a stored page younger than that many milliseconds would do. " +
   "Internal addresses are refused unless network.allowPrivateHosts is set.";
 
@@ -330,6 +333,7 @@ function renderRead(outcome: ReadOutcome): string {
     );
   }
   if (outcome.waitNote) notes.push(`[${outcome.waitNote}]`);
+  if (outcome.regionNote) notes.push(`[${outcome.regionNote}]`);
   return `${header}\n\n${outcome.text}${extracted}${notes.length ? `\n\n${notes.join("\n")}` : ""}${footer}`;
 }
 

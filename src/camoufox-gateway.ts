@@ -52,6 +52,13 @@ const ReadSchema = Type.Object({
     }),
   ),
   schema: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "JSON Schema with x-ref hints" })),
+  // The literal describes; the runtime closed-token guard in `tools/read.ts` is what holds (ADR-0004).
+  region: Type.Optional(
+    Type.Literal("article", {
+      description:
+        'Scope the read to the page\'s content region: the closed token "article" and nothing else — anything else is refused with code unsupported. A page with no recognisable article returns the full page with a regionNote',
+    }),
+  ),
   fresh: Type.Optional(
     Type.Boolean({ description: "Ignore the page cache and navigate (pages are reused until cache.pageMs passes)" }),
   ),
@@ -127,6 +134,7 @@ const ReadOutputSchema = Type.Object({
   thinAfterWait: Type.Optional(Type.Boolean()),
   waitForRequested: Type.Optional(Type.Boolean()),
   waitNote: Type.Optional(Type.String({ description: "What a `waitFor` did not achieve, in words" })),
+  regionNote: Type.Optional(Type.String({ description: "Why the `region` scoping did not happen, in words" })),
   fromCache: Type.Optional(Type.Boolean()),
   maxAgeMs: Type.Optional(Type.Number({ description: "This call's staleness tolerance, as it was asked for" })),
   pageAgeMs: Type.Optional(Type.Number({ description: "How old the cached page was when it answered, in ms, as the cache dated it" })),
@@ -269,6 +277,7 @@ function readResult(args: ReadToolArgs, outcome: ReadToolResult) {
       ...(details.thinAfterWait === undefined ? {} : { thinAfterWait: details.thinAfterWait }),
       ...(details.waitForRequested === undefined ? {} : { waitForRequested: details.waitForRequested }),
       ...(details.waitNote === undefined ? {} : { waitNote: details.waitNote }),
+      ...(details.regionNote === undefined ? {} : { regionNote: details.regionNote }),
       ...(details.fromCache === undefined ? {} : { fromCache: details.fromCache }),
       ...(details.maxAgeMs === undefined ? {} : { maxAgeMs: details.maxAgeMs }),
       ...(details.pageAgeMs === undefined ? {} : { pageAgeMs: details.pageAgeMs }),
