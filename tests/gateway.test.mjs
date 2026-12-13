@@ -1049,9 +1049,9 @@ test("waitFor still propagates a tab that vanished underneath us", async (t) => 
 /**
  * A client whose `/evaluate` answer is scripted, with the attempts counted at the transport.
  *
- * The fake gateway grows its `/evaluate` route in U2; the evaluate answer shapes the client must
- * survive — hit, engine `{ok:false}`, hang, refusal — are reachable until then only through
- * `fetchImpl`, the same device as the raw-client tests above. Counting at the transport is what lets
+ * The fake gateway has had its `/evaluate` route since U2; the evaluate answer shapes the client must
+ * survive — hit, engine `{ok:false}`, hang, refusal — are scripted through `fetchImpl` here instead,
+ * the same device as the raw-client tests above. Counting at the transport is what lets
  * the budget tests assert attempts rather than outcomes: `retry: "never"` is a claim about traffic.
  */
 function evaluateClient(options = {}) {
@@ -1076,8 +1076,9 @@ function evaluateClient(options = {}) {
   return { client, evaluate };
 }
 
-// U1 transports an expression; the repo's template is U3's to own. This is a stand-in with the
-// same shape so the body assertions pin the transport, not a particular template.
+// The transport carries whatever expression the caller passes; the repo's template is the read tool's
+// (`REGION_EXPRESSION` in `src/tools/read.ts`). This is a stand-in with the same shape so the body
+// assertions pin the transport, not a particular template.
 const REGION_EXPRESSION = "document.querySelector('article')?.innerText";
 
 test("evaluate posts userId and expression to the evaluate endpoint and reports the result", async () => {
