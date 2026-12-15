@@ -3,7 +3,7 @@
 **Status:** accepted (2026-12-13), implemented on `feat/read-region-scoping` (units U1–U4)
 
 > Requirement: `docs/brainstorms/2026-12-13-region-scoped-read.md` · Plan:
-> `docs/plans/2026-12-13-region-scoped-read.md` (its Architecture decisions section is where this fork was
+> `docs/plans/archive/2026-12-13-region-scoped-read.md` (its Architecture decisions section is where this fork was
 > decided, at strict-review time) · Ledger item it unblocks:
 > `docs/improvements/2026-10-18-functionality.md` → 1.2, closed in place
 

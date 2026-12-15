@@ -111,7 +111,7 @@ expression template, **or** ask upstream for first-class region scoping.
 > form controls** — a selector can reach `input[value]` and `document.cookie`, which turns a read
 > tool into a credential reader.
 
-**Shipped on `feat/read-region-scoping` (2026-12-13)** — plan `docs/plans/2026-12-13-region-scoped-read.md`,
+**Shipped on `feat/read-region-scoping` (2026-12-13)** — plan `docs/plans/archive/2026-12-13-region-scoped-read.md`,
 units U1–U4, commits `f39cf62`..`f9c7374` — with the second fork taken: route B, a fixed internal expression
 template over `POST /tabs/{tabId}/evaluate`. The warning above is honoured by construction rather than by
 validation: `region` is a closed token held at runtime (`src/tools/read.ts` → `export const REGION_NAMES`),
