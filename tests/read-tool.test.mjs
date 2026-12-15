@@ -8,7 +8,7 @@ import { stageClock } from "./helpers/clock.mjs";
 import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { createCache } from "../src/cache.ts";
-import { readTool, REGION_EXPRESSION } from "../src/tools/read.ts";
+import { readTool, REGION_EXPRESSION, REGION_MAX_TEXT_FACTOR } from "../src/tools/read.ts";
 import { createExtension } from "../src/extension.ts";
 import { STABLE_ROUNDS } from "../src/settle.ts";
 import { assertHostAllowed, urlPolicyFromConfig } from "../src/net-policy.ts";
@@ -1643,6 +1643,39 @@ test("a genuinely empty page keeps today's thin posture and is not cached", asyn
   assert.match(out.regionNote, /was not found on this page/u);
   assert.equal(cache.size, 0, "a thin page stores nothing under any key");
   assert.equal(opens(fake), 2, "and the next read goes back to the gateway for it");
+});
+
+test("oversized region text is refused as its own note family, and nothing is stored", async (t) => {
+  // F4: the `/evaluate` contract bounds no output, so the acceptance rule is the client's. Refused,
+  // not truncated — a cut region would lie in `totalChars`/`hasMore` at the pagination cliff, and
+  // the cap is config-sized, so it cannot be baked into the ADR-pinned constant.
+  const cap = testConfig().read.maxCharsCeiling * REGION_MAX_TEXT_FACTOR;
+  const { fake, tool, cache } = regionSetup(t, {
+    regionContents: new Map([[REGION_URL, "x".repeat(cap + 1)]]),
+  });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u, "the full page is the answer, unsliced by a region nobody accepted");
+  assert.match(out.regionNote, new RegExp(`region "article" was too large to scope \\(over ${cap} chars\\)`, "u"), "its own wording, not the miss family");
+  assert.doesNotMatch(out.regionNote, /was not found on this page/u, "'too large' is not evidence the page has no article");
+  assert.equal(out.regionApplied, undefined, "a refused scoping may not claim itself");
+  assert.equal(cache.get("read:https://news.test/post:0:article"), undefined, "what it returned was the full page — never an answer to a scoped ask");
+  assert.equal(evaluateCalls(fake).length, 1, "one attempt, degrade as every other region failure does");
+});
+
+test("region text exactly at the cap is accepted — the bound is inclusive", async (t) => {
+  // One character either side of `>` is the whole difference between this and the test above, and a
+  // boundary nobody has watched green is a boundary nobody measured.
+  const cap = testConfig().read.maxCharsCeiling * REGION_MAX_TEXT_FACTOR;
+  const atCap = "y".repeat(cap);
+  const { tool } = regionSetup(t, { regionContents: new Map([[REGION_URL, atCap]]) });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.equal(out.regionApplied, true, "at the cap is not over it");
+  assert.equal(out.regionNote, undefined, "an accepted region has nothing to admit");
+  assert.equal(out.totalChars, atCap.length, "and it speaks the region's full size");
 });
 
 test("a degraded region read never stores under the region key", async (t) => {

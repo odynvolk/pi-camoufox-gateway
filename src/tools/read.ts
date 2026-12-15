@@ -30,6 +30,14 @@ export const REGION_NAMES = ["article"] as const;
 export type RegionName = (typeof REGION_NAMES)[number];
 
 /**
+ * How large the region text may be to count as scopeable, as a multiple of `read.maxCharsCeiling`:
+ * bounds what the unbounded `/evaluate` contract may hand back. Rejection, not truncation — the cap
+ * is config-sized and cannot be baked into the ADR-pinned constant, and a truncated region would
+ * lie in `totalChars`/`hasMore` at the pagination cliff.
+ */
+export const REGION_MAX_TEXT_FACTOR = 2;
+
+/**
  * The repo-owned expression behind `region: "article"` — the only text the token ever runs.
  *
  * Priority `article` → `[role=main]` → `main`, and within a group the *largest* non-empty match, not
@@ -404,10 +412,17 @@ export function readTool(deps: ReadToolDeps) {
         };
       }
       // The contract types `result` as anything: null, "", whitespace-only and non-strings are all
-      // misses — the client-side check the fake's honest `{ok:true, result:null}` shape demands.
+      // misses — the client-side check the fake's honest `{ok:true, result:null}` shape demands —
+      // and an oversized string below is a refusal of its own, accepted only inside the cap.
       const text = evaluated.result;
       if (typeof text !== "string" || text.trim() === "") {
         return { snapshot, hit: false, note: `region "${token}" was not found on this page` };
+      }
+      // The unbounded half of the contract has its bound here: whatever answered, the page in hand
+      // is still the answer, and a region this size was never a scopeable article anyway.
+      const cap = read.maxCharsCeiling * REGION_MAX_TEXT_FACTOR;
+      if (text.length > cap) {
+        return { snapshot, hit: false, note: `region "${token}" was too large to scope (over ${cap} chars)` };
       }
       // A region `SnapshotResult` over the region text, so the pagination fields speak region
       // coordinates and the stored entry replays them without a special case in `outcomeFrom`.
