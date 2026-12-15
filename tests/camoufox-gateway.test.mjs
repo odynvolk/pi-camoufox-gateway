@@ -574,6 +574,18 @@ test("the staleness tolerance declares what the guard holds it to, and quotes no
   );
 });
 
+test("the region parameter names the schema refusal the guard holds it to", () => {
+  // The `maxAgeMs`/`fresh` convention again: the guard in `src/tools/read.ts` refuses `region`+
+  // `schema` with code `unsupported`, and this sentence is the only place a model learns that
+  // before spending a call on the pair.
+  const region = registered().byName.camoufox_read.parameters.properties.region;
+
+  assert.ok(region.description, "described, like every other parameter");
+  assert.match(region.description, /unsupported/u, "a bad token is still coded where the model can see it");
+  assert.match(region.description, /schema/u, `"${region.description}" does not name the combination the guard refuses`);
+  assert.match(region.description, /drop one/iu, `"${region.description}" states the refusal without the way out`);
+});
+
 // READ_DESCRIPTION is the other sentence a model reads about this knob, and it made the same inclusive claim
 // ("up to that many milliseconds old will do"). The two are held to the same wording so they cannot drift
 // apart in the one direction that is wrong.

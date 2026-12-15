@@ -53,10 +53,12 @@ const ReadSchema = Type.Object({
   ),
   schema: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "JSON Schema with x-ref hints" })),
   // The literal describes; the runtime closed-token guard in `tools/read.ts` is what holds (ADR-0004).
+  // The schema exclusion is in the sentence because the guard in `tools/read.ts` refuses the pair with
+  // code `unsupported`, and a model that never reads that has no way to know to drop one.
   region: Type.Optional(
     Type.Literal("article", {
       description:
-        'Scope the read to the page\'s content region: the closed token "article" and nothing else — anything else is refused with code unsupported. A page with no recognisable article returns the full page with a regionNote',
+        'Scope the read to the page\'s content region: the closed token "article" and nothing else — anything else is refused with code unsupported. A page with no recognisable article returns the full page with a regionNote. Cannot be combined with "schema": refs come from the whole page, so a scoped read cannot answer one — drop one',
     }),
   ),
   fresh: Type.Optional(
