@@ -17,6 +17,7 @@ import { Check } from "typebox/value";
 
 import registerExtension from "../src/camoufox-gateway.ts";
 import { DEFAULT_CONFIG, ENGINE_NAMES, MAX_SEARCH_RESULTS } from "../src/config.ts";
+import { REGION_NAMES } from "../src/tools/read.ts";
 import { describeAge, READ_DESCRIPTION, SEARCH_DESCRIPTION } from "../src/extension.ts";
 import { withFakeGateway, opens, openCalls } from "./helpers/fake_gateway.mjs";
 import { enginePage, engineResultsUrl, RECORDED_SERP } from "./helpers/engine_page.mjs";
@@ -586,6 +587,17 @@ test("the region parameter names the schema refusal the guard holds it to", () =
   assert.match(region.description, /drop one/iu, `"${region.description}" states the refusal without the way out`);
 });
 
+test("the region literal offers the imported vocabulary, not a hand-copied token", () => {
+  // `engine`'s posture against `ENGINE_NAMES`, for the same reason: the pin is against the source of
+  // truth the runtime guard holds, so a token added to `REGION_NAMES` moves the pin instead of
+  // rotting it, and a literal that drifted from the guard goes red here rather than in production.
+  const region = registered().byName.camoufox_read.parameters.properties.region;
+
+  assert.equal(region.type, "string", "Type.Literal renders as a string const");
+  assert.deepEqual([...REGION_NAMES], [region.const], "the literal offers exactly the tokens the closed-token guard accepts");
+  assert.match(region.description, /unsupported/u, "and says how a token outside them is coded");
+});
+
 // READ_DESCRIPTION is the other sentence a model reads about this knob, and it made the same inclusive claim
 // ("up to that many milliseconds old will do"). The two are held to the same wording so they cannot drift
 // apart in the one direction that is wrong.
@@ -774,6 +786,55 @@ test("the time a search waited for its SERP reaches structuredContent, not just 
   assert.equal(typeof search.structuredContent.settledInMs, "number", "the cost of the fetch is data, not only prose");
   assert.match(search.content[0].text, /\(waited \d+ms for the page to render\)/u, "and the model is told the same fact");
   assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "a slow camoufox_search");
+});
+
+test("a degraded region read reaches structuredContent, not just the prose", async (t) => {
+  // `region` and `regionNote` entered the registered contract unasserted (F6): every other field has
+  // a "reaches structuredContent" test, and an optional key nobody ever produces is invisible to
+  // `assertDeclaredBy`. The fake's honest miss shape — `{ok:true, result:null}` — drives the degrade.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  withFakeGateway(t, { evaluateMisses: true });
+  const { byName } = registered();
+  const { ctx } = session("pi-region-miss");
+
+  const read = await byName.camoufox_read.execute("id", { url: "https://example.test/article", region: "article" }, undefined, undefined, ctx);
+
+  assert.equal(read.isError, undefined, "a read that fell back to the page worked, it did not fail");
+  assert.match(read.structuredContent.regionNote, /region "article" was not found on this page/u, "the data caller gets the miss as data");
+  assertDeclaredBy(byName.camoufox_read.outputSchema, read.structuredContent, "a degraded camoufox_read");
+  assert.deepEqual(
+    notesOf(read),
+    ['[region "article" was not found on this page]'],
+    "and the model gets the same miss in the trailing notes — one note, not zero and not a stray claim",
+  );
+});
+
+test("a region hit reaches structuredContent, not just the prose", async (t) => {
+  // The hit counterpart of the degrade above: `regionApplied` and `regionPageChars` are the fields
+  // F2 added, and the registration boundary is where a script reads them.
+  const url = "https://example.test/article";
+  const chromePage = [
+    '- heading "A page with furniture" [level=1]',
+    ...Array.from(
+      { length: 14 },
+      (_unused, index) => `  - text: paragraph ${index + 1} of nav furniture, crumb trails and newsletter signups, long enough to read as a rendered page rather than a skeleton.`,
+    ),
+  ].join("\n");
+  const articleText = "The article body: one clean paragraph that is all the caller wanted, none of the page furniture in it.";
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  withFakeGateway(t, {
+    pageContents: new Map([[url, chromePage]]),
+    regionContents: new Map([[url, articleText]]),
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-region-hit");
+
+  const read = await byName.camoufox_read.execute("id", { url, region: "article" }, undefined, undefined, ctx);
+
+  assert.equal(read.isError, undefined);
+  assert.equal(read.structuredContent.regionApplied, true, "the scoping fact is data, not only a missing note");
+  assert.equal(read.structuredContent.regionPageChars, chromePage.length, "and the page it scoped out is counted, not guessed");
+  assertDeclaredBy(byName.camoufox_read.outputSchema, read.structuredContent, "a scoped camoufox_read");
 });
 
 test("a read says what it is doing while it does it", async (t) => {
