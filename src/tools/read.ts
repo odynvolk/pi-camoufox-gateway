@@ -32,14 +32,15 @@ export type RegionName = (typeof REGION_NAMES)[number];
 /**
  * The repo-owned expression behind `region: "article"` — the only text the token ever runs.
  *
- * Priority `article` → `[role=main]` → `main`, first non-empty match in document order; a
- * whitespace-only match counts as no match, and a miss is `null` (plain DOM text via `innerText`,
- * no markdown reconstruction). ADR-0004: the client's `evaluate` accepts any expression by
- * design; this constant plus the call-recording test are what pins it, and a second call site
- * of `client.evaluate` amends the ADR.
+ * Priority `article` → `[role=main]` → `main`, and within a group the *largest* non-empty match, not
+ * the first: on a card index the first `<article>` is a teaser, and a hit with no note to distinguish
+ * it would pass off one card as the page. A whitespace-only match counts as no match, and a miss is
+ * `null` (plain DOM text via `innerText`, no markdown reconstruction). ADR-0004: the client's
+ * `evaluate` accepts any expression by design; this constant plus the call-recording test are what
+ * pins it, and a second call site of `client.evaluate` amends the ADR.
  */
 export const REGION_EXPRESSION =
-  "(() => { for (const selector of ['article', '[role=main]', 'main']) { for (const node of document.querySelectorAll(selector)) { const text = node?.innerText; if (typeof text === 'string' && text.trim() !== '') return text; } } return null; })()";
+  "(() => { for (const selector of ['article', '[role=main]', 'main']) { let best = null; for (const node of document.querySelectorAll(selector)) { const text = node?.innerText; if (typeof text === 'string' && text.trim() !== '' && (best === null || text.length > best.length)) best = text; } if (best !== null) return best; } return null; })()";
 
 export interface ReadParams {
   url: string;
