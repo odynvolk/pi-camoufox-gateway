@@ -1445,6 +1445,9 @@ test("region 'article' returns the content region, none of the chrome, and only 
   assert.match(out.text, /The article body/u);
   assert.doesNotMatch(out.text, /nav furniture/u, "the chrome must not compete for the budget");
   assert.equal(out.regionNote, undefined, "a scoping that worked has nothing to admit");
+  // F2: a hit has to say so positively — the absence of a note is not a fact a renderer can print.
+  assert.equal(out.regionApplied, true, "the read was scoped, and the outcome says it");
+  assert.equal(out.regionPageChars, CHROME_PAGE.length, "the whole page's size rides along — the basis thinness was judged on");
   // ADR-0004's proof: the only expression that reaches /evaluate is this repo's constant, verbatim,
   // with no parameter contributing a character to it.
   const calls = evaluateCalls(fake);
@@ -1492,6 +1495,7 @@ test("no region, an empty region, whitespace, a non-string: the page comes back 
 
     assert.match(out.text, /Top navigation and footer/u, `${name}: the full page must survive the miss`);
     assert.match(out.regionNote, /region "article" was not found on this page/u, `${name}: a miss has to read as a miss`);
+    assert.equal(out.regionApplied, undefined, `${name}: nothing was scoped, so nothing may claim it was`);
   }
 });
 
@@ -1618,6 +1622,9 @@ test("a genuinely short complete article caches: the bar is the page, not the re
   assert.equal(opens(fake), 1, "the region entry answers the second read");
   assert.equal(second.fromCache, true);
   assert.equal(second.text, REGION_TEXT);
+  // The replay must claim the scoping the fresh read claimed — the fact rides on the stored value.
+  assert.equal(second.regionApplied, true, "a cached region entry still says the read was scoped");
+  assert.equal(second.regionPageChars, CHROME_PAGE.length, "with the page size the fresh read judged thinness on");
   assert.equal(evaluateCalls(fake).length, 1, "a cached region is not re-evaluated");
 });
 
@@ -1646,6 +1653,7 @@ test("a degraded region read never stores under the region key", async (t) => {
   const degraded = await tool.read({ url: REGION_URL, region: "article" });
   assert.match(degraded.text, /Top navigation and footer/u);
   assert.match(degraded.regionNote, /was not found on this page/u);
+  assert.equal(degraded.regionApplied, undefined, "a degraded read is not a scoped one");
 
   fake.state.evaluateMisses = false;
   const retried = await tool.read({ url: REGION_URL, region: "article" });
@@ -1823,4 +1831,39 @@ test("the region note reaches the model in brackets, the way the wait note does"
 
   assert.match(outcome.text, /Top navigation and footer/u);
   assert.match(outcome.text, /\[region "article" was not found on this page\]/u, "the model must see the scoping did not happen");
+  assert.doesNotMatch(outcome.text, /read scoped to/u, "the scoping claim belongs to hits only");
+});
+
+test("a region hit names the scoping in brackets, so scoped text is not just a short page", async (t) => {
+  // F2's prose half: with no note at all, a returned region is indistinguishable from a whole page
+  // that happened to look short — the model cannot tell that nav/footer were dropped.
+  const { config, client, cache } = regionSetup(t);
+  const extension = createExtension({ config, client, cache, userId: "u1" });
+
+  const outcome = await extension.read({ url: REGION_URL, region: "article" });
+
+  assert.match(outcome.text, /The article body/u);
+  assert.match(
+    outcome.text,
+    new RegExp(`\\[read scoped to "article" — the page was ${CHROME_PAGE.length} chars, nav/footer excluded\\]`, "u"),
+    "one bracketed line naming the scoping and the full page size",
+  );
+});
+
+test("a thin page with a region hit puts the PAGE's size in the thin note, not the region's", async (t) => {
+  // F2's arithmetic half: on a hit `totalChars` speaks region coordinates, so printing it in "page
+  // was still only N chars" would report the article's size as the page's. The thinness was judged
+  // on the whole page, and that is the number the note has to carry.
+  const thinPage = '- heading "Nothing here" [level=1]';
+  const { config, client, cache } = setup(t, {
+    snapshotScripts: new Map([[REGION_URL, [thinPage]]]),
+    regionContents: new Map([[REGION_URL, REGION_TEXT]]),
+    config: { read: { waitForSettleMs: 60, settlePollMs: 10 } },
+  });
+  const extension = createExtension({ config, client, cache, userId: "u1" });
+
+  const outcome = await extension.read({ url: REGION_URL, region: "article" });
+
+  assert.match(outcome.text, new RegExp(`\\[page was still only ${thinPage.length} chars`, "u"), "the PAGE's count...");
+  assert.doesNotMatch(outcome.text, new RegExp(`still only ${REGION_TEXT.length} chars`, "u"), "...not the region's");
 });

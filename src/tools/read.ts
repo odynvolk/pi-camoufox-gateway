@@ -85,6 +85,17 @@ export interface ReadOutcome {
   waitNote?: string;
   /** Why the `region` scoping did not happen — miss, refusal, unavailable. Absent when it did. */
   regionNote?: string;
+  /**
+   * The read answered with region text — the scoping happened. The `waitForRequested` posture from
+   * the other side: the renderer needs to know what was asked and got, not just infer it from a
+   * missing note. Set on a cache replay of a region entry too.
+   */
+  regionApplied?: true;
+  /**
+   * The whole page's char count — the basis the thin note was judged on, since on a hit `totalChars`
+   * speaks region coordinates. Set only alongside `regionApplied`.
+   */
+  regionPageChars?: number;
   /** Served from the page cache: no tab was opened, so nothing about this page was re-fetched. */
   fromCache?: boolean;
   /**
@@ -431,6 +442,10 @@ export function readTool(deps: ReadToolDeps) {
       stalledAtDeadline: boolean;
       waitNote?: string;
       regionNote?: string;
+      /** The positive twin of `regionNote`: this call answered with region text. */
+      regionApplied?: true;
+      /** The whole page's size, the thin-note basis. Only ever set with `regionApplied`. */
+      regionPageChars?: number;
       /** The snapshot whose size decides the thin note: the page, when the read slices region text. */
       thinBasis?: SnapshotResult;
       extracted?: Record<string, unknown>;
@@ -469,6 +484,8 @@ export function readTool(deps: ReadToolDeps) {
       ...(params.waitFor ? { waitForRequested: true } : {}),
       ...(meta.waitNote ? { waitNote: meta.waitNote } : {}),
       ...(meta.regionNote ? { regionNote: meta.regionNote } : {}),
+      ...(meta.regionApplied ? { regionApplied: true } : {}),
+      ...(meta.regionPageChars === undefined ? {} : { regionPageChars: meta.regionPageChars }),
       ...(meta.fromCache ? { fromCache: true } : {}),
       // An age is a claim about a stored page and nothing else: a navigation has none to make, and
       // neither has a caller riding someone else's navigation. Gated on the cache claim so the two can
@@ -491,6 +508,8 @@ export function readTool(deps: ReadToolDeps) {
     waitNote?: string;
     regionNote?: string;
     thinBasis?: SnapshotResult;
+    regionApplied?: true;
+    regionPageChars?: number;
   };
 
   /**
@@ -577,6 +596,9 @@ export function readTool(deps: ReadToolDeps) {
           ...(waitNote ? { waitNote } : {}),
           ...(region?.note ? { regionNote: region.note } : {}),
           ...(region ? { thinBasis: snapshot } : {}),
+          // The page's size as `thin` measured it — the number the thin note will have to print, since
+          // on a hit the reported `totalChars` speaks region coordinates instead.
+          ...(region?.hit ? { regionApplied: true as const, regionPageChars: pageChars(snapshot) } : {}),
         },
       };
     } finally {
@@ -682,7 +704,7 @@ export function readTool(deps: ReadToolDeps) {
       // the reader that dates what it returned can hand it over.
       const hit = deps.cache.peek(key, bound);
       if (hit) {
-        const stored = hit.value as SnapshotResult;
+        const stored = hit.value as SnapshotResult & { regionApplied?: true; regionPageChars?: number };
         // Re-checked, not trusted. `blockedHosts` and `allowPrivateHosts` are config the user can
         // change between two calls; the stored page cannot have changed with them, so it is measured
         // against them again rather than served on the strength of an older decision.
@@ -695,6 +717,10 @@ export function readTool(deps: ReadToolDeps) {
           polled: false,
           settledInMs: 0,
           stalledAtDeadline: false,
+          // The scoping facts ride on the stored value, the `regionNote`-on-value way: a replay says
+          // what the fresh read said, because the entry that produced it was scoped.
+          ...(stored.regionApplied === undefined ? {} : { regionApplied: true as const }),
+          ...(stored.regionPageChars === undefined ? {} : { regionPageChars: stored.regionPageChars }),
           fromCache: true,
           pageAgeMs: hit.ageMs,
           refetched: false,
@@ -746,15 +772,20 @@ export function readTool(deps: ReadToolDeps) {
           fallbackUrl = page.fallbackUrl;
           // The note is a fact about the value, so it travels with it: a sharer of this navigation
           // never ran this closure, and would otherwise read a degraded full page as scoped text.
-          return page.meta.regionNote === undefined
-            ? page.snapshot
-            : { ...page.snapshot, regionNote: page.meta.regionNote };
+          // The scoping facts ride the same way — they are claims about the entry, not the call.
+          return {
+            ...page.snapshot,
+            ...(page.meta.regionNote === undefined ? {} : { regionNote: page.meta.regionNote }),
+            ...(page.meta.regionApplied && page.meta.regionPageChars !== undefined
+              ? { regionApplied: true as const, regionPageChars: page.meta.regionPageChars }
+              : {}),
+          };
         },
         config.cache.pageMs,
         // The bound rides into `run` too, or the ask is betrayed: the lookup above has just missed, and
         // `run` would answer from its own internal hit with the very page this caller said was too old.
         { shouldStore: (value) => worthStoring(value as SnapshotResult, producedPage), ...bound },
-      )) as SnapshotResult & { regionNote?: string };
+      )) as SnapshotResult & { regionNote?: string; regionApplied?: true; regionPageChars?: number };
       // No age here: what came back came from a navigation this call paid for — or from one it shared,
       // which `run` serves without dating anything. Either way there is no stored page behind the answer
       // for an age to describe.
@@ -762,8 +793,11 @@ export function readTool(deps: ReadToolDeps) {
         fallbackUrl,
         ...meta,
         // The note is read from the value, not the per-call closure, so the producer and any sharer
-        // of this navigation report the same string — or none.
+        // of this navigation report the same string — or none. The scoping facts ride the value for
+        // the same reason: a sharer handed region text must be able to say it was scoped.
         ...(snapshot.regionNote === undefined ? {} : { regionNote: snapshot.regionNote }),
+        ...(snapshot.regionApplied === undefined ? {} : { regionApplied: true as const }),
+        ...(snapshot.regionPageChars === undefined ? {} : { regionPageChars: snapshot.regionPageChars }),
         fromCache: false,
         ...(rejectedAgeMs === undefined ? {} : { staleSkippedMs: rejectedAgeMs }),
         refetched: producedHere,
@@ -772,7 +806,18 @@ export function readTool(deps: ReadToolDeps) {
 
     const page = await navigate(params);
     if (key && worthStoring(page.snapshot, page)) {
-      deps.cache.set(key, page.snapshot, config.cache.pageMs);
+      // The same companions as the `run` write site: only a hit gets stored under a region key, and the
+      // replay has to be able to say it was scoped.
+      deps.cache.set(
+        key,
+        {
+          ...page.snapshot,
+          ...(page.meta.regionApplied && page.meta.regionPageChars !== undefined
+            ? { regionApplied: true as const, regionPageChars: page.meta.regionPageChars }
+            : {}),
+        },
+        config.cache.pageMs,
+      );
     }
 
     return outcomeFrom(page.snapshot, params, {

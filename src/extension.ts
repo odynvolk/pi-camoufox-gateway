@@ -322,18 +322,27 @@ function renderRead(outcome: ReadOutcome): string {
   }
   if (outcome.thinAfterWait) {
     const waited = outcome.settledInMs ? ` after waiting ${outcome.settledInMs}ms` : "";
+    // The claim is about the page, and on a region hit `totalChars` speaks region coordinates — the
+    // page's own size rode along as `regionPageChars` for exactly this sentence.
+    const pageSize = outcome.regionApplied && outcome.regionPageChars !== undefined ? outcome.regionPageChars : outcome.totalChars;
     const knobs: string[] = [];
     if (outcome.stalledAtDeadline) knobs.push("raise read.waitForSettleMs");
     if (outcome.truncated) knobs.push("read with a larger maxChars");
     if (!outcome.waitForRequested && !outcome.waitNote) knobs.push("retry with waitFor set to a selector you expect");
     notes.push(
       knobs.length
-        ? `[page was still only ${outcome.totalChars} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
-        : `[page was still only ${outcome.totalChars} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
+        ? `[page was still only ${pageSize} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
+        : `[page was still only ${pageSize} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
     );
   }
   if (outcome.waitNote) notes.push(`[${outcome.waitNote}]`);
   if (outcome.regionNote) notes.push(`[${outcome.regionNote}]`);
+  // A hit says positively what the miss note says negatively: without it, scoped text is
+  // indistinguishable from a whole page that happened to look short, and the dropped nav/footer
+  // are a fact nobody told the model.
+  if (outcome.regionApplied && !outcome.regionNote) {
+    notes.push(`[read scoped to "article" — the page was ${outcome.regionPageChars} chars, nav/footer excluded]`);
+  }
   return `${header}\n\n${outcome.text}${extracted}${notes.length ? `\n\n${notes.join("\n")}` : ""}${footer}`;
 }
 
