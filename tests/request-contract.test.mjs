@@ -160,6 +160,12 @@ test("every body the client sends is one the recorded contract accepts", async (
   const withBodies = bodiesOf(fake);
   assert.ok(withBodies.length >= 4, `expected the four body-carrying calls, saw ${withBodies.length}`);
 
+  // F1's other half: the evaluate deadline is client-side only. The generic check below would also
+  // catch a `timeout` key (the contract declares only `userId` and `expression`), but this names the
+  // mistake the way it would actually be made.
+  const evaluateBody = withBodies.find((call) => call.path.endsWith("/evaluate"));
+  assert.deepEqual(evaluateBody.body, { userId, expression: "document.querySelector('article')?.innerText" }, "the /evaluate body is still exactly the two contract fields");
+
   assert.deepEqual(problemsOf(withBodies), [], "the client is sending bodies the recorded contract does not accept");
 });
 

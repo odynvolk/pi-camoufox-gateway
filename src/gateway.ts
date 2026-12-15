@@ -637,13 +637,21 @@ export class GatewayClient {
    * engine refusal as a `consent_wall`. 409/503/unreachable are the same degrade: the contract's
    * "caller should retry" is traded for the page already in hand — a retry only doubles the latency
    * of an answer we degrade on. Only `aborted` (and a vanished tab) may throw.
+   *
+   * The caller may bound this request tighter than the client (`timeoutMs`, same clamp as `waitFor`):
+   * the read only allots `read.evaluateTimeoutMs` to the region attempt, and waiting the full client
+   * deadline for an enhancement nobody waited that long for is F1. The deadline is client-side only —
+   * the recorded contract body stays `{ userId, expression }` (ADR-0004's pin).
    */
   async evaluate(params: {
     userId: string;
     tabId: string;
     expression: string;
+    timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<EvaluateOutcome> {
+    // Ours wins when we cannot wait that long, as in `waitFor`; a hand-built client cannot raise it.
+    const timeoutMs = params.timeoutMs === undefined ? undefined : Math.min(params.timeoutMs, this.timeoutMs);
     try {
       const body = await this.requestJson<Record<string, unknown>>("POST", endpointPath("evaluate", { tabId: params.tabId }), {
         userId: params.userId,
@@ -651,6 +659,7 @@ export class GatewayClient {
         signal: params.signal,
         tolerateNotOk: true,
         retry: "never",
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
       const ok = body.ok === undefined ? true : body.ok === true;
       return {

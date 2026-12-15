@@ -1111,6 +1111,28 @@ test("a hung evaluate costs one deadline, not two", async () => {
   assert.ok(elapsedMs < 200, `a hung evaluate cost ${elapsedMs}ms against a 100ms deadline — that is two deadlines`);
 });
 
+test("evaluate honours its own deadline, clamped at the client's", async () => {
+  // F1: the read bounds its region attempt with `read.evaluateTimeoutMs`, which reaches here as a
+  // per-request `timeoutMs`. A hung gateway must die on that deadline, not on the client-wide one —
+  // a 2s wait for a 60ms enhancement is the defect.
+  const { client, evaluate } = evaluateClient({ hangs: true, client: { timeoutMs: 2_000 } });
+
+  const startedAt = Date.now();
+  const outcome = await client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION, timeoutMs: 60 });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.skipped, /did not respond within 60ms/u, "the per-request deadline killed it, not the client-wide 2000ms one");
+  assert.equal(evaluate.attempts, 1, "one deadline per hung attempt, as the test above holds");
+  assert.ok(elapsedMs < 1_000, `a hung evaluate with a 60ms deadline cost ${elapsedMs}ms — that is the client deadline firing`);
+
+  // The clamp `waitFor` applies: a request asking to wait longer than the client can is cut to it,
+  // so the two deadlines can never disagree about who wins.
+  const clamped = evaluateClient({ hangs: true, client: { timeoutMs: 100 } });
+  const clampedOutcome = await clamped.client.evaluate({ userId: "u1", tabId: "tab-7", expression: REGION_EXPRESSION, timeoutMs: 5_000 });
+  assert.match(clampedOutcome.skipped, /did not respond within 100ms/u, "a hand-built client cannot ask for longer than its own deadline");
+});
+
 test("an evaluate answering { ok: false } reaches the caller instead of the wall classifier", async () => {
   // Lose `tolerateNotOk` and this body goes through `gatewayBodyError`, whose /consent|captcha/i match
   // turns an engine's own refusal into a `consent_wall` throw — a mislabelled wall on a page the read

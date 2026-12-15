@@ -1517,7 +1517,9 @@ test("a reasonless refusal says the engine did not answer, not that the page has
 });
 
 test("a gateway that hangs on /evaluate costs one deadline and a note", async (t) => {
-  const { fake, tool } = regionSetup(t, { evaluateHangsForMs: 500, client: { timeoutMs: 60 } });
+  // Bound by the shipped knob, not the client-wide fallback: `read.evaluateTimeoutMs` is the mechanism
+  // the product has, and a test pinned through `client: { timeoutMs }` would stay green if it broke.
+  const { fake, tool } = regionSetup(t, { evaluateHangsForMs: 500, config: { read: { evaluateTimeoutMs: 60 } } });
 
   const out = await tool.read({ url: REGION_URL, region: "article" });
 

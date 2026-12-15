@@ -370,7 +370,15 @@ export function readTool(deps: ReadToolDeps) {
   async function attemptRegion(tabId: string, snapshot: SnapshotResult, params: ReadParams): Promise<RegionAttempt> {
     const token = params.region as string;
     try {
-      const evaluated = await client.evaluate({ userId, tabId, expression: REGION_EXPRESSION, signal: params.signal });
+      const evaluated = await client.evaluate({
+        userId,
+        tabId,
+        expression: REGION_EXPRESSION,
+        // The enhancement's own bound: a hung `/evaluate` costs `read.evaluateTimeoutMs`, not the
+        // client-wide `timeoutMs` — the page in hand is worth a full read, this one is not.
+        timeoutMs: read.evaluateTimeoutMs,
+        signal: params.signal,
+      });
       if (evaluated.skipped) return { snapshot, hit: false, note: `region "${token}" was not performed: ${evaluated.skipped}` };
       if (!evaluated.ok) {
         // The contract declares no error field: a reasonless `{ok:false}` is a fact about the engine

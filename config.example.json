@@ -11,7 +11,8 @@
     "waitForSettleMs": 2500,
     "settlePollMs": 300,
     "settleMinChars": 1500,
-    "waitForTimeoutMs": 5000
+    "waitForTimeoutMs": 5000,
+    "evaluateTimeoutMs": 5000
   },
   "search": { "maxResults": 10 },
   "blockedHosts": [],

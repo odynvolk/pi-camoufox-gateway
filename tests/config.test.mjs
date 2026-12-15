@@ -148,6 +148,9 @@ test("the rendering-wait settings default to a bounded poll", (t) => {
   assert.ok(config.read.waitForSettleMs > 0, "reads must wait for hydration by default");
   assert.ok(config.read.settlePollMs > 0 && config.read.settlePollMs < config.read.waitForSettleMs);
   assert.ok(config.read.settleMinChars > 0);
+  // The region attempt's own deadline: it must exist, be bounded, and sit under the client's.
+  assert.equal(config.read.evaluateTimeoutMs, DEFAULT_CONFIG.read.evaluateTimeoutMs);
+  assert.ok(config.read.evaluateTimeoutMs > 0 && config.read.evaluateTimeoutMs < config.timeoutMs);
   assert.equal(config.network.allowPrivateHosts, false, "internal addresses are refused unless asked for");
 });
 
@@ -162,6 +165,14 @@ test("waitForSettleMs accepts 0 as off, unlike the other read numbers", (t) => {
 
   const negative = withConfigFile(JSON.stringify({ read: { settlePollMs: -1 } }), t);
   assert.throws(() => loadConfig({ configPath: negative, env: {} }), /read\.settlePollMs/u);
+
+  // `assertFiniteNumber`, not the `0`-accepting one: "off" is not a shape this deadline has — a read
+  // that never bounds its region attempt is the F1 defect the knob exists to close.
+  const zeroEvaluate = withConfigFile(JSON.stringify({ read: { evaluateTimeoutMs: 0 } }), t);
+  assert.throws(() => loadConfig({ configPath: zeroEvaluate, env: {} }), /read\.evaluateTimeoutMs/u);
+
+  const negativeEvaluate = withConfigFile(JSON.stringify({ read: { evaluateTimeoutMs: -1 } }), t);
+  assert.throws(() => loadConfig({ configPath: negativeEvaluate, env: {} }), /read\.evaluateTimeoutMs/u);
 });
 
 test("a typo inside the network section is a hard error too", (t) => {
@@ -223,6 +234,20 @@ test("settings that cannot both be true are refused, naming both keys", (t) => {
     (err) => {
       assert.match(err.message, /read\.waitForTimeoutMs/u);
       assert.match(err.message, /timeoutMs/u);
+      return true;
+    },
+  );
+
+  // The region attempt's deadline is the same relation to `timeoutMs` as the selector wait's: the
+  // client aborts every request at `timeoutMs`, so a longer one could never be reached. The
+  // `waitForTimeoutMs` has to be brought under `timeoutMs` too, or its own check fires first and
+  // this pair is never examined.
+  const evaluateUnreachable = withConfigFile(JSON.stringify({ timeoutMs: 4000, read: { waitForTimeoutMs: 1000, evaluateTimeoutMs: 4000 } }), t);
+  assert.throws(
+    () => loadConfig({ configPath: evaluateUnreachable, env: {} }),
+    (err) => {
+      assert.match(err.message, /read\.evaluateTimeoutMs/u);
+      assert.match(err.message, /timeoutMs/u, "naming one key is not enough to fix it");
       return true;
     },
   );

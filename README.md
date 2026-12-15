@@ -216,6 +216,7 @@ Environment: `CAMOUFOX_GATEWAY_URL`, `CAMOUFOX_API_KEY`, `CAMOUFOX_CONFIG_PATH`,
 | `read.settlePollMs` | 300 | gap between those polls |
 | `read.settleMinChars` | 1500 | below this the page is treated as not yet rendered |
 | `read.waitForTimeoutMs` | 5000 | deadline handed to the gateway for an explicit `waitFor`, capped at `timeoutMs` |
+| `read.evaluateTimeoutMs` | 5000 | per-request deadline for the `region` attempt's `/evaluate`, capped at `timeoutMs`; a hang degrades to the full page with a note |
 | `search.maxResults` | 10 | whole number from 1 to 10; refused above, because one engine page is 10 wide and there is no pagination to ask for |
 | `blockedHosts` | `[]` | applied to every destination we open or read back, incl. `resolve: true` and redirects; the gateway enforces none |
 | `network.allowPrivateHosts` | `false` | let tabs open loopback/RFC1918/link-local addresses |
@@ -229,7 +230,8 @@ the wrong gateway.
 Values that are individually valid but cannot both be true are refused too, naming both keys:
 `read.settlePollMs` has to be below `read.waitForSettleMs` (at or above it the page is polled exactly
 once, and the budget stops meaning anything), `read.waitForTimeoutMs` below `timeoutMs` (the client
-aborts any request at `timeoutMs`, so a longer selector deadline could never be reached), and
+aborts any request at `timeoutMs`, so a longer selector deadline could never be reached),
+`read.evaluateTimeoutMs` below `timeoutMs` (the same abort bounds the region attempt), and
 `read.defaultMaxChars` at or below `read.maxCharsCeiling` (above it, the default is capped on every
 read that omits `maxChars` — which is most of them, and none of them mentions a ceiling).
 

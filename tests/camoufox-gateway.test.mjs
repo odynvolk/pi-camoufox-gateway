@@ -347,9 +347,10 @@ test("the configured timeoutMs is the deadline a call actually obeys", async (t)
   // request the hung fake is still answering.
   const dir = mkdtempSync(join(tmpdir(), "camoufox-timeout-"));
   const configPath = join(dir, "camoufox.json");
-  // `read.waitForTimeoutMs` has to stay under `timeoutMs` for the config to be coherent at all — the
-  // rule that already refuses the contradictory pair, so this fixture has to satisfy it.
-  const fixture = { gatewayUrl: "http://gateway.test:9377", timeoutMs: 250, read: { waitForTimeoutMs: 120 } };
+  // `read.waitForTimeoutMs` and `read.evaluateTimeoutMs` have to stay under `timeoutMs` for the config
+  // to be coherent at all — the rules that already refuse the contradictory pairs, so this fixture has
+  // to satisfy them.
+  const fixture = { gatewayUrl: "http://gateway.test:9377", timeoutMs: 250, read: { waitForTimeoutMs: 120, evaluateTimeoutMs: 120 } };
   writeFileSync(configPath, JSON.stringify(fixture), "utf8");
   const ambient = Object.fromEntries(
     Object.keys(process.env).filter((key) => key.startsWith("CAMOUFOX_")).map((key) => [key, process.env[key]]),

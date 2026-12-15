@@ -44,6 +44,8 @@ export interface CamoufoxConfig {
     settleMinChars: number;
     /** Deadline handed to the gateway for an explicit `waitFor` selector. */
     waitForTimeoutMs: number;
+    /** Per-request deadline for the `region` attempt's `/evaluate`. An enhancement's bound, not the read's. */
+    evaluateTimeoutMs: number;
   };
   search: { maxResults: number };
   /** Hosts `camoufox_read` must never navigate to. Empty means no host policy. */
@@ -85,6 +87,7 @@ export const DEFAULT_CONFIG: CamoufoxConfig = {
     settlePollMs: 300,
     settleMinChars: 1_500,
     waitForTimeoutMs: 5_000,
+    evaluateTimeoutMs: 5_000,
   },
   search: { maxResults: MAX_SEARCH_RESULTS },
   blockedHosts: [],
@@ -323,6 +326,9 @@ function mergeOntoDefaults(file: Record<string, unknown>, path: string): Camoufo
     if (read.waitForTimeoutMs !== undefined) {
       merged.read.waitForTimeoutMs = assertFiniteNumber(read.waitForTimeoutMs, "read.waitForTimeoutMs", path);
     }
+    if (read.evaluateTimeoutMs !== undefined) {
+      merged.read.evaluateTimeoutMs = assertFiniteNumber(read.evaluateTimeoutMs, "read.evaluateTimeoutMs", path);
+    }
   }
 
   if (file.network !== undefined) {
@@ -367,7 +373,8 @@ function mergeOntoDefaults(file: Record<string, unknown>, path: string): Camoufo
  *   means exactly one poll that blocks for the whole interval — and `read.waitForSettleMs` stops
  *   meaning "extra time a read may spend";
  * - the gateway client aborts every request at `timeoutMs`, so a selector deadline at or above it is
- *   never reached: the client kills `POST /tabs/{id}/wait` first;
+ *   never reached: the client kills `POST /tabs/{id}/wait` first (and the region attempt's
+ *   `read.evaluateTimeoutMs` obeys the same rule against `POST /tabs/{id}/evaluate`);
  * - `read.maxCharsCeiling` bounds what one call may ask for, so a `read.defaultMaxChars` above it is a
  *   default that would be capped on every call that omits `maxChars` — including the calls that never
  *   mention a ceiling.
@@ -392,6 +399,14 @@ function assertCoherent(config: CamoufoxConfig, path: string): void {
   if (config.read.waitForTimeoutMs >= config.timeoutMs) {
     fail(
       `${path}: "read.waitForTimeoutMs" (${config.read.waitForTimeoutMs}) must be smaller than "timeoutMs` +
+        `" (${config.timeoutMs}): the gateway client aborts a request at timeoutMs`,
+    );
+  }
+  if (config.read.evaluateTimeoutMs >= config.timeoutMs) {
+    // The same client-wide abort as the selector deadline: a region attempt asking to wait longer than
+    // the client can wait is a deadline that could never fire.
+    fail(
+      `${path}: "read.evaluateTimeoutMs" (${config.read.evaluateTimeoutMs}) must be smaller than "timeoutMs` +
         `" (${config.timeoutMs}): the gateway client aborts a request at timeoutMs`,
     );
   }
