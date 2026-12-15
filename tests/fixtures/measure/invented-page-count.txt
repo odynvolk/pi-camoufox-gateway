@@ -1,5 +1,5 @@
-cases in the suite:                   513
-read the fake's invented page:        53 of 513
-read it as an engine's results page:  0 of 513
+cases in the suite:                   522
+read the fake's invented page:        54 of 522
+read it as an engine's results page:  0 of 522
   google      https://www.google.com/search?q=  0 case(s)
   duckduckgo  https://duckduckgo.com/?q=  0 case(s)
