@@ -114,14 +114,16 @@ Loads a page in the browser and returns its text.
   `properties` is refused too. All of it is checked before the navigation: a schema that cannot address
   anything is a typo, and the gateway's own answer to one costs a page load and arrives as
   `gateway_error`.
-- `region: "article"` scopes the read to the page's content region — the first non-empty `article`,
-  `[role=main]`, `main` in document order, as plain DOM text. It is a closed token: the expression behind it
+- `region: "article"` scopes the read to the page's content region — the largest non-empty `article`,
+  `[role=main]`, `main` in that priority (a first `<article>` on a card index is a teaser), as plain
+  DOM text. It is a closed token: the expression behind it
   is owned by this repo (ADR-0004 — `docs/adr/0004-closed-token-over-evaluate-is-not-an-evaluate-exposure.md`),
   and anything other than `"article"` is refused as `unsupported` before anything is fetched. So is
   `region` with `schema`: a scoped read carries no refs for an `x-ref` to point at, and the refusal names
   both and the way out. `maxChars` budgets the region text and `offset` continues it — the pagination fields
-  speak region coordinates. Every miss costs the scoping and not the read: no match, an engine refusal, a
-  hang, a gateway without the route, and the full page comes back with a `regionNote` naming which it was.
+  speak region coordinates. Every miss costs the scoping and not the read: no match, text too large to
+  scope, an engine refusal, a
+  hang (bounded by `read.evaluateTimeoutMs`), a gateway without the route, and the full page comes back with a `regionNote` naming which it was.
   The text is DOM text, not an accessibility-tree rendering: its whitespace and exclusions may differ from
   what an unscoped read of the same page returns.
 - **Reads are cached for `cache.pageMs` (10 min) per pi session.** A second read of the same url at
