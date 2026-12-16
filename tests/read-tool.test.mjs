@@ -529,6 +529,35 @@ test("a redirect to a file is refused at the destination, before the settle budg
   );
 });
 
+test("a page that moves to a file after the tab opened is refused, and nothing is stored", async (t) => {
+  // The `redirectAfterOpen` race the host guard's own test mirrors: `openTab` hands back the url we
+  // asked for and only `/snapshot` reports the move, so the classifier beside the wall check is the
+  // only one that ever sees this destination. The page is the thick default on purpose — it passes
+  // `storable`, so nothing but that assertion can keep a suffix-bearing entry out of the cache.
+  const { fake, tool } = setup(t, {
+    redirectAfterOpen: new Map([["https://x.test/download", "https://x.test/report.pdf"]]),
+  });
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the destination classifies even though the open did not");
+  assert.deepEqual(
+    error.details,
+    { url: "https://x.test/report.pdf", suffix: "pdf", requested: "https://x.test/download" },
+    "details name the destination, the suffix and the url the caller sent",
+  );
+  assert.equal(
+    fake.state.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/tabs/")).length,
+    1,
+    "and the tab was closed — the DELETE count is the fact, not the prose",
+  );
+
+  // Nothing was cached: the second read pays for the gateway again instead of replaying the first.
+  const second = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+  assert.equal(second.code, "non_html_resource", "the second read is refused the same way");
+  assert.equal(opens(fake), 2, "the second read hit the gateway again — the first write site never ran");
+});
+
 test("a stored page whose destination names a file is refused on the cache hit", async (t) => {
   // A cached value is not credible about its own provenance — the same rule that re-runs the address
   // guard on a hit re-runs the classifier on it. Direct `cache.set` is this suite's existing idiom for

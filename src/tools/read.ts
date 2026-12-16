@@ -613,6 +613,13 @@ export function readTool(deps: ReadToolDeps) {
 
       const { snapshot, settledInMs, polled, stalledAtDeadline } = await settleOnPageRendered(tab.tabId, params);
 
+      // The destination is classified at the same moment the host policy measures it — right after
+      // the settle snapshot, before `detectWall` consumes it. Every cache write site stores this
+      // snapshot, so classifying it here is what makes an unclassified destination unwritable.
+      // The `if` is `storable`'s own guard: a snapshot that reports no destination can be neither
+      // classified nor stored.
+      if (snapshot.url) assertReadsAsPage(snapshot.url, params.url);
+
       // One classifier. Its *phrase* evidence is size-bounded — past `INTERSTITIAL_MAX_CHARS` nothing a
       // page says can make it a wall — while its host, empty-page and structural branches are not, so a
       // wide browser refusal is still refused here. Neither is `blockedHosts`, one layer out: an
@@ -765,7 +772,9 @@ export function readTool(deps: ReadToolDeps) {
      * A region read's free by-product: it navigated to the whole page anyway, so the whole page is
      * stored under the unscoped key too — the description's fallback ("read the region and extract on
      * a later full read") then costs no second navigation. `storable` is the same rule the unscoped
-     * path applies, and `client.snapshot` already vetted the destination. The region store rule
+     * path applies, and `client.snapshot` already vetted the destination for the address policy —
+     * hosts, not the vocabulary, which is the classifier's job and is applied at its call sites in
+     * `navigate`. The region store rule
      * (`worthStoring`) is untouched — this writes only the OTHER key.
      */
     function warmFullPage(page: { full: SnapshotResult }): void {
