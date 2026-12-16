@@ -705,18 +705,18 @@ export function readTool(deps: ReadToolDeps) {
     // nor writes: a stored page must not claim a wait it never performed, or refs it never had.
     const key = !params.schema && !params.waitFor ? pageCacheKey(params.url, params.offset, region) : undefined;
 
-  /**
-   * A region read's free by-product: it navigated to the whole page anyway, so the whole page is
-   * stored under the unscoped key too — the description's fallback ("read the region and extract on
-   * a later full read") then costs no second navigation. `storable` is the same rule the unscoped
-   * path applies, and `client.snapshot` already vetted the destination. The region store rule
-   * (`worthStoring`) is untouched — this writes only the OTHER key.
-   */
-  function warmFullPage(page: { full: SnapshotResult }): void {
-    const fullKey = key === undefined ? undefined : pageCacheKey(params.url, params.offset, undefined);
-    if (region === undefined || fullKey === undefined || !storable(page.full)) return;
-    deps.cache.set(fullKey, page.full, config.cache.pageMs);
-  }
+    /**
+     * A region read's free by-product: it navigated to the whole page anyway, so the whole page is
+     * stored under the unscoped key too — the description's fallback ("read the region and extract on
+     * a later full read") then costs no second navigation. `storable` is the same rule the unscoped
+     * path applies, and `client.snapshot` already vetted the destination. The region store rule
+     * (`worthStoring`) is untouched — this writes only the OTHER key.
+     */
+    function warmFullPage(page: { full: SnapshotResult }): void {
+      const fullKey = key === undefined ? undefined : pageCacheKey(params.url, params.offset, undefined);
+      if (region === undefined || fullKey === undefined || !storable(page.full)) return;
+      deps.cache.set(fullKey, page.full, config.cache.pageMs);
+    }
 
     // `fresh` skips the lookup, not the write-back. The page it fetches is strictly more current than
     // the one stored, and leaving the older entry behind would make the next plain read serve a body
