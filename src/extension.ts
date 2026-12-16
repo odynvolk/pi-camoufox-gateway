@@ -5,7 +5,7 @@
  * tool *does* lives here.
  */
 
-import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig } from "./config.ts";
+import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig, type RegionName } from "./config.ts";
 import { type Cache } from "./cache.ts";
 import { GatewayError, type GatewayErrorCode } from "./errors.ts";
 import { enginesFromConfig, type TriedStep } from "./engines/chain.ts";
@@ -73,6 +73,8 @@ export interface ReadToolArgs {
   /** Hold for this selector before reading, for content the settle heuristic would miss. */
   waitFor?: string;
   schema?: Record<string, unknown>;
+  /** Closed token: return the DOM content region instead of the whole page. v1: only "article". */
+  region?: RegionName;
   /** Bypass the page cache. */
   fresh?: boolean;
   /** Accept a cached page younger than this, in whole ms — `0` therefore always navigates. Refused alongside `fresh`, which is strictly stronger. */
@@ -99,6 +101,7 @@ export const READ_DESCRIPTION =
   "Read a web page through a Camoufox browser gateway so JavaScript-rendered pages work. " +
   "Thin pages are re-snapshotted until they stop growing; pass waitFor (a CSS selector) for content that renders late. " +
   "Returns page text (bounded, use offset to continue) and optionally a JSON-Schema extraction. " +
+  "Pass region:\"article\" to get just the content region (nav, footers and banners excluded); a page with no recognisable article returns the full page with a note. " +
   "Pages are cached for a few minutes; pass fresh:true when you need the page as it is now, or maxAgeMs when a stored page younger than that many milliseconds would do. " +
   "Internal addresses are refused unless network.allowPrivateHosts is set.";
 
@@ -319,17 +322,27 @@ function renderRead(outcome: ReadOutcome): string {
   }
   if (outcome.thinAfterWait) {
     const waited = outcome.settledInMs ? ` after waiting ${outcome.settledInMs}ms` : "";
+    // The claim is about the page, and on a region hit `totalChars` speaks region coordinates — the
+    // page's own size rode along as `regionPageChars` for exactly this sentence.
+    const pageSize = outcome.regionApplied && outcome.regionPageChars !== undefined ? outcome.regionPageChars : outcome.totalChars;
     const knobs: string[] = [];
     if (outcome.stalledAtDeadline) knobs.push("raise read.waitForSettleMs");
     if (outcome.truncated) knobs.push("read with a larger maxChars");
     if (!outcome.waitForRequested && !outcome.waitNote) knobs.push("retry with waitFor set to a selector you expect");
     notes.push(
       knobs.length
-        ? `[page was still only ${outcome.totalChars} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
-        : `[page was still only ${outcome.totalChars} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
+        ? `[page was still only ${pageSize} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
+        : `[page was still only ${pageSize} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
     );
   }
   if (outcome.waitNote) notes.push(`[${outcome.waitNote}]`);
+  if (outcome.regionNote) notes.push(`[${outcome.regionNote}]`);
+  // A hit says positively what the miss note says negatively: without it, scoped text is
+  // indistinguishable from a whole page that happened to look short, and the dropped nav/footer
+  // are a fact nobody told the model.
+  if (outcome.regionApplied && !outcome.regionNote) {
+    notes.push(`[read scoped to "article" — the page was ${outcome.regionPageChars} chars, nav/footer excluded]`);
+  }
   return `${header}\n\n${outcome.text}${extracted}${notes.length ? `\n\n${notes.join("\n")}` : ""}${footer}`;
 }
 

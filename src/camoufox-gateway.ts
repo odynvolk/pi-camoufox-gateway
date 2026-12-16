@@ -8,7 +8,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
-import { ENGINE_NAMES, MAX_SEARCH_RESULTS } from "./config.ts";
+import { ENGINE_NAMES, MAX_SEARCH_RESULTS, REGION_NAMES } from "./config.ts";
 import { GatewayError } from "./errors.ts";
 import { urlPolicyFromConfig } from "./net-policy.ts";
 import { createExtension, formatError, resolveConfig, READ_DESCRIPTION, SEARCH_DESCRIPTION, type Extension, type ReadToolArgs, type ReadToolResult, type SearchDetails, type SearchToolArgs, type ToolOutcome } from "./extension.ts";
@@ -52,6 +52,16 @@ const ReadSchema = Type.Object({
     }),
   ),
   schema: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: "JSON Schema with x-ref hints" })),
+  // The enum derives from the same vocabulary the runtime closed-token guard in `tools/read.ts`
+  // holds (ADR-0004), as `engine` does from `ENGINE_NAMES`.
+  // The schema exclusion is in the sentence because the guard in `tools/read.ts` refuses the pair with
+  // code `unsupported`, and a model that never reads that has no way to know to drop one.
+  region: Type.Optional(
+    Type.Enum(REGION_NAMES, {
+      description:
+        'Scope the read to the page\'s content region: the closed token "article" and nothing else — anything else is refused with code unsupported. A page with no recognisable article returns the full page with a regionNote. Cannot be combined with "schema": refs come from the whole page, so a scoped read cannot answer one — drop one',
+    }),
+  ),
   fresh: Type.Optional(
     Type.Boolean({ description: "Ignore the page cache and navigate (pages are reused until cache.pageMs passes)" }),
   ),
@@ -127,6 +137,11 @@ const ReadOutputSchema = Type.Object({
   thinAfterWait: Type.Optional(Type.Boolean()),
   waitForRequested: Type.Optional(Type.Boolean()),
   waitNote: Type.Optional(Type.String({ description: "What a `waitFor` did not achieve, in words" })),
+  regionNote: Type.Optional(Type.String({ description: "Why the `region` scoping did not happen, in words" })),
+  regionApplied: Type.Optional(Type.Boolean({ description: "True when the read answered with `region` text — the scoping happened" })),
+  regionPageChars: Type.Optional(
+    Type.Number({ description: "The whole page's char count, the size the thin note was judged on; set only alongside `regionApplied`" }),
+  ),
   fromCache: Type.Optional(Type.Boolean()),
   maxAgeMs: Type.Optional(Type.Number({ description: "This call's staleness tolerance, as it was asked for" })),
   pageAgeMs: Type.Optional(Type.Number({ description: "How old the cached page was when it answered, in ms, as the cache dated it" })),
@@ -269,6 +284,9 @@ function readResult(args: ReadToolArgs, outcome: ReadToolResult) {
       ...(details.thinAfterWait === undefined ? {} : { thinAfterWait: details.thinAfterWait }),
       ...(details.waitForRequested === undefined ? {} : { waitForRequested: details.waitForRequested }),
       ...(details.waitNote === undefined ? {} : { waitNote: details.waitNote }),
+      ...(details.regionNote === undefined ? {} : { regionNote: details.regionNote }),
+      ...(details.regionApplied === undefined ? {} : { regionApplied: details.regionApplied }),
+      ...(details.regionPageChars === undefined ? {} : { regionPageChars: details.regionPageChars }),
       ...(details.fromCache === undefined ? {} : { fromCache: details.fromCache }),
       ...(details.maxAgeMs === undefined ? {} : { maxAgeMs: details.maxAgeMs }),
       ...(details.pageAgeMs === undefined ? {} : { pageAgeMs: details.pageAgeMs }),

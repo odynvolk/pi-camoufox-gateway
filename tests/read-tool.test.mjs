@@ -8,7 +8,8 @@ import { stageClock } from "./helpers/clock.mjs";
 import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { createCache } from "../src/cache.ts";
-import { readTool } from "../src/tools/read.ts";
+import { readTool, REGION_EXPRESSION, REGION_MAX_TEXT_FACTOR } from "../src/tools/read.ts";
+import { createExtension } from "../src/extension.ts";
 import { STABLE_ROUNDS } from "../src/settle.ts";
 import { assertHostAllowed, urlPolicyFromConfig } from "../src/net-policy.ts";
 
@@ -961,7 +962,7 @@ test("a page whose destination the gateway will not name is never kept", async (
   // Kept, it could never be re-checked on the way out — the guard has nothing to parse — so the entry
   // would fail every later read with `unsupported: "" is not a valid URL` rather than navigate.
   assert.equal(opens(fake), 2, "a page we cannot place must not be reused");
-  assert.equal(cache.get("read:https://example.com/article:0"), undefined);
+  assert.equal(cache.get("read:https://example.com/article:0:full"), undefined);
   assert.equal(again.fromCache, undefined);
   assert.equal(out.text.length > 0, true, "and it must still be readable the first time");
 });
@@ -969,7 +970,7 @@ test("a page whose destination the gateway will not name is never kept", async (
 test("fresh:true refreshes the entry as well as the answer", async (t) => {
   const { fake, tool, cache } = setup(t);
   const url = "https://example.com/article";
-  const key = "read:https://example.com/article:0";
+  const key = "read:https://example.com/article:0:full";
   fake.state.snapshotScripts.set(url, [page("SUPERSEDED")]);
 
   const first = await tool.read({ url });
@@ -997,14 +998,14 @@ test("a forced read still cannot smuggle a thin page into the cache", async (t) 
   fake.state.snapshotScripts.set(url, ['- heading "soon"']);
 
   await tool.read({ url, fresh: true });
-  assert.equal(cache.get("read:https://example.com/article:0"), undefined);
+  assert.equal(cache.get("read:https://example.com/article:0:full"), undefined);
 });
 
 // --- a per-call staleness tolerance (`maxAgeMs`) ------------------------------------------------
 
 const MINUTE = 60_000;
 const ARTICLE = "https://example.com/article";
-const ARTICLE_KEY = "read:https://example.com/article:0";
+const ARTICLE_KEY = "read:https://example.com/article:0:full";
 
 test("fresh and maxAgeMs together are refused, naming which of the two to drop", async (t) => {
   const { fake, tool } = setup(t);
@@ -1416,4 +1417,578 @@ test("a page served from another call's navigation claims no age", async (t) => 
   // producing is the thing "re-fetched" describes, and a sharer did not spend it.
   assert.equal(producer.refetched, true, "the producer ran the navigation");
   assert.equal(sharer.refetched, false, "the sharer navigated nothing");
+});
+
+// --- region-scoped read: the closed token `region: "article"` --------------------------------------
+
+// A page whose chrome outweighs the article, so the budget fight the feature exists for is concrete:
+// the snapshot text can win the default budget, and only the region text is what the caller wanted.
+const REGION_URL = "https://news.test/post";
+const CHROME_PAGE = `- heading "Top navigation and footer" [level=1]\n${"  - text: nav furniture, crumb trail, newsletter signup. ".repeat(50)}`;
+const REGION_TEXT = "The article body: one clean paragraph that is all the caller wanted, none of the page furniture in it.";
+
+const evaluateCalls = (fake) => fake.state.calls.filter((c) => c.method === "POST" && c.path.endsWith("/evaluate"));
+
+function regionSetup(t, options = {}) {
+  return setup(t, {
+    pageContents: new Map([[REGION_URL, CHROME_PAGE]]),
+    regionContents: new Map([[REGION_URL, REGION_TEXT]]),
+    ...options,
+  });
+}
+
+test("region 'article' returns the content region, none of the chrome, and only the pinned template", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /The article body/u);
+  assert.doesNotMatch(out.text, /nav furniture/u, "the chrome must not compete for the budget");
+  assert.equal(out.regionNote, undefined, "a scoping that worked has nothing to admit");
+  // F2: a hit has to say so positively — the absence of a note is not a fact a renderer can print.
+  assert.equal(out.regionApplied, true, "the read was scoped, and the outcome says it");
+  assert.equal(out.regionPageChars, CHROME_PAGE.length, "the whole page's size rides along — the basis thinness was judged on");
+  // ADR-0004's proof: the only expression that reaches /evaluate is this repo's constant, verbatim,
+  // with no parameter contributing a character to it.
+  const calls = evaluateCalls(fake);
+  assert.equal(calls.length, 1, "exactly one evaluate per read, no retry");
+  assert.deepEqual(calls[0].body, { userId: "u1", expression: REGION_EXPRESSION });
+  // The registration was actually consumed: an evaluate that missed the registered url — a mistyped
+  // key, or `redirectAfterOpen`-style url drift — would answer this hit on the miss path instead.
+  assert.deepEqual(fake.state.evaluateUnmatched, [], "the region lookup found the registration, it did not miss it");
+  // Placement: after the settle loop — a skeleton's `<article>` is not the article.
+  const paths = fake.state.calls.map((c) => c.path.split("?")[0]);
+  const lastEvaluate = paths.findLastIndex((p) => p.endsWith("/evaluate"));
+  const lastSnapshot = paths.findLastIndex((p) => p.endsWith("/snapshot"));
+  assert.ok(
+    lastEvaluate > lastSnapshot && lastSnapshot !== -1,
+    "the evaluate ran after the page had settled",
+  );
+  // A region SnapshotResult, so the pagination fields speak region coordinates.
+  assert.equal(out.totalChars, REGION_TEXT.length);
+  assert.equal(out.truncated, false);
+  assert.equal(out.hasMore, false);
+  assert.equal(out.nextOffset, null);
+  assert.equal(out.refsCount, 0, "plain DOM text carries no refs");
+});
+
+test("a wall is refused without ever spending an evaluate", async (t) => {
+  const { fake, tool } = regionSetup(t, {
+    pageContents: new Map([["https://news.test/wall", '- main:\n  - heading "Before you continue to Google" [level=1]']]),
+  });
+
+  const error = await tool.read({ url: "https://news.test/wall", region: "article" }).catch((e) => e);
+
+  assert.equal(error.code, "consent_wall");
+  assert.equal(evaluateCalls(fake).length, 0, "the evaluate runs after the wall check, not before it");
+});
+
+test("no region, an empty region, whitespace, a non-string: the page comes back with a miss note", async (t) => {
+  const misses = [
+    ["an unregistered url", undefined],
+    ["an empty string", ""],
+    ["whitespace only", "   \n\t "],
+    ["a number", 42],
+    ["an object", { text: "not a string" }],
+  ];
+  for (const [name, registered] of misses) {
+    const { tool } = regionSetup(t, {
+      regionContents: registered === undefined ? new Map() : new Map([[REGION_URL, registered]]),
+    });
+
+    const out = await tool.read({ url: REGION_URL, region: "article" });
+
+    assert.match(out.text, /Top navigation and footer/u, `${name}: the full page must survive the miss`);
+    assert.match(out.regionNote, /region "article" was not found on this page/u, `${name}: a miss has to read as a miss`);
+    assert.equal(out.regionApplied, undefined, `${name}: nothing was scoped, so nothing may claim it was`);
+  }
+});
+
+test("an engine refusal costs the region and not the read, once", async (t) => {
+  const { fake, tool } = regionSetup(t, { evaluateError: "SecurityError: expression refused" });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u);
+  assert.match(out.regionNote, /region "article" was refused: SecurityError: expression refused/u);
+  assert.equal(evaluateCalls(fake).length, 1, "the answer we degrade on is not worth a retry");
+});
+
+test("a reasonless refusal says the engine did not answer, not that the page has no article", async (t) => {
+  const { fake, tool } = regionSetup(t, { evaluateError: "" });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u);
+  assert.match(out.regionNote, /region "article" did not answer/u);
+  assert.doesNotMatch(out.regionNote, /was not found on this page/u, "a reasonless no is not evidence about the page");
+  assert.equal(evaluateCalls(fake).length, 1, "the answer we degrade on is not worth a retry");
+});
+
+test("a gateway that hangs on /evaluate costs one deadline and a note", async (t) => {
+  // Bound by the shipped knob, not the client-wide fallback: `read.evaluateTimeoutMs` is the mechanism
+  // the product has, and a test pinned through `client: { timeoutMs }` would stay green if it broke.
+  const { fake, tool } = regionSetup(t, { evaluateHangsForMs: 500, config: { read: { evaluateTimeoutMs: 60 } } });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u, "the page already in hand is still the answer");
+  assert.match(out.regionNote, /region "article" was not performed: gateway did not respond within 60ms/u);
+  assert.equal(evaluateCalls(fake).length, 1, "retry: never means one attempt, and B.11 means one deadline");
+});
+
+test("a gateway with no /evaluate route says the scoping was not performed", async (t) => {
+  const { fake, tool } = regionSetup(t, { evaluateRoute: false });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u);
+  assert.match(out.regionNote, /region "article" was not performed: gateway has no \/evaluate route/u);
+  assert.equal(evaluateCalls(fake).length, 1, "the missing route is discovered by one attempt, not by a retry budget");
+});
+
+test("a tab taken away after the snapshot costs the region, not the page", async (t) => {
+  // Post-settle: the snapshot is already in hand, so the code that ends a `waitFor` before there is
+  // a page to read only costs the enhancement here. It must not throw the page away.
+  const { tool } = regionSetup(t, { dropsTabAfterSnapshot: true });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u, "a read does not throw away the page it already has");
+  assert.match(out.regionNote, /region "article" was not performed: the browser tab/u);
+});
+
+test("an abort during the evaluate ends the read; it does not degrade into the page", async (t) => {
+  const { fake, tool } = regionSetup(t, { evaluateHangsForMs: 300 });
+  const controller = new AbortController();
+  const running = tool.read({ url: REGION_URL, region: "article", signal: controller.signal }).catch((e) => e);
+
+  const startedAt = Date.now();
+  while (evaluateCalls(fake).length === 0 && Date.now() - startedAt < 2_000) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(evaluateCalls(fake).length, "the evaluate never started");
+  controller.abort();
+
+  const error = await running;
+  assert.equal(error.code, "aborted", "the one code this call may not swallow into a note");
+  assert.deepEqual(fake.liveTabs(), [], "the tab the aborted call opened is still closed");
+});
+
+test("region and schema together are refused before the page is fetched, naming both and the way out", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  await assert.rejects(
+    () =>
+      tool.read({
+        url: REGION_URL,
+        region: "article",
+        schema: { type: "object", properties: { title: { type: "string", "x-ref": "e1" } } },
+      }),
+    (error) => {
+      assert.equal(error.code, "unsupported");
+      assert.match(error.message, /"region"/u, "it has to name both halves of the pair");
+      assert.match(error.message, /"schema"/u);
+      assert.match(error.message, /refs come from the whole page/iu, "and say why the pair has no answer");
+      assert.match(error.message, /drop one/iu, "and the way out, the `fresh`+`maxAgeMs` idiom");
+      return true;
+    },
+  );
+
+  assert.equal(opens(fake), 0, "the refusal comes before the navigation");
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "and zero navigations were made");
+});
+
+test("region is a closed token: a bogus, differently-cased or padded value is refused, and nothing is fetched", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  for (const region of ["bogus", "Article", "article ", "ARTICLE", "", 5]) {
+    await assert.rejects(
+      () => tool.read({ url: REGION_URL, region }),
+      (error) => {
+        assert.equal(error.code, "unsupported", `${JSON.stringify(region)} is not the token`);
+        assert.match(error.message, /unknown region/u, "it names the argument as the mistake, like the engine guard");
+        assert.match(error.message, /"article"/u, "and names the remedy: the token that exists");
+        return true;
+      },
+    );
+  }
+
+  assert.equal(opens(fake), 0);
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "a refusal fetches nothing");
+});
+
+test("a genuinely short complete article caches: the bar is the page, not the region", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  const first = await tool.read({ url: REGION_URL, region: "article" });
+  const second = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.ok(REGION_TEXT.length < 1_500, "the fixture stays thinner than read.settleMinChars on purpose");
+  assert.equal(first.thinAfterWait, undefined, "a short region on a rendered page is not a skeleton");
+  assert.equal(opens(fake), 1, "the region entry answers the second read");
+  assert.equal(second.fromCache, true);
+  assert.equal(second.text, REGION_TEXT);
+  // The replay must claim the scoping the fresh read claimed — the fact rides on the stored value.
+  assert.equal(second.regionApplied, true, "a cached region entry still says the read was scoped");
+  assert.equal(second.regionPageChars, CHROME_PAGE.length, "with the page size the fresh read judged thinness on");
+  assert.equal(evaluateCalls(fake).length, 1, "a cached region is not re-evaluated");
+});
+
+test("a genuinely empty page keeps today's thin posture and is not cached", async (t) => {
+  // Thinness is a fact about the page: the region ask neither makes an unfinished render cacheable
+  // nor hushes the note that says the page never arrived.
+  const { fake, tool, cache } = setup(t, {
+    snapshotScripts: new Map([["https://thin.test/", ['- heading "Nothing here" [level=1]']]]),
+    config: { read: { settlePollMs: 10 } },
+  });
+
+  const out = await tool.read({ url: "https://thin.test/", region: "article" });
+  await tool.read({ url: "https://thin.test/", region: "article" });
+
+  assert.equal(out.thinAfterWait, true, "the page stayed thin, and today it says so");
+  assert.match(out.regionNote, /was not found on this page/u);
+  assert.equal(cache.size, 0, "a thin page stores nothing under any key");
+  assert.equal(opens(fake), 2, "and the next read goes back to the gateway for it");
+});
+
+test("oversized region text is refused as its own note family, and nothing is stored", async (t) => {
+  // F4: the `/evaluate` contract bounds no output, so the acceptance rule is the client's. Refused,
+  // not truncated — a cut region would lie in `totalChars`/`hasMore` at the pagination cliff, and
+  // the cap is config-sized, so it cannot be baked into the ADR-pinned constant.
+  const cap = testConfig().read.maxCharsCeiling * REGION_MAX_TEXT_FACTOR;
+  const { fake, tool, cache } = regionSetup(t, {
+    regionContents: new Map([[REGION_URL, "x".repeat(cap + 1)]]),
+  });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.match(out.text, /Top navigation and footer/u, "the full page is the answer, unsliced by a region nobody accepted");
+  assert.match(out.regionNote, new RegExp(`region "article" was too large to scope \\(over ${cap} chars\\)`, "u"), "its own wording, not the miss family");
+  assert.doesNotMatch(out.regionNote, /was not found on this page/u, "'too large' is not evidence the page has no article");
+  assert.equal(out.regionApplied, undefined, "a refused scoping may not claim itself");
+  assert.equal(cache.get("read:https://news.test/post:0:article"), undefined, "what it returned was the full page — never an answer to a scoped ask");
+  assert.equal(evaluateCalls(fake).length, 1, "one attempt, degrade as every other region failure does");
+});
+
+test("region text exactly at the cap is accepted — the bound is inclusive", async (t) => {
+  // One character either side of `>` is the whole difference between this and the test above, and a
+  // boundary nobody has watched green is a boundary nobody measured.
+  const cap = testConfig().read.maxCharsCeiling * REGION_MAX_TEXT_FACTOR;
+  const atCap = "y".repeat(cap);
+  const { tool } = regionSetup(t, { regionContents: new Map([[REGION_URL, atCap]]) });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.equal(out.regionApplied, true, "at the cap is not over it");
+  assert.equal(out.regionNote, undefined, "an accepted region has nothing to admit");
+  assert.equal(out.totalChars, atCap.length, "and it speaks the region's full size");
+});
+
+test("a degraded region read never stores under the region key", async (t) => {
+  // `src/cache.ts`'s "Failures are never stored", in region clothing: the full page this call fell
+  // back to is not an answer to a scoped request, and must not become one for the next caller.
+  const { fake, tool } = regionSetup(t, { evaluateMisses: true });
+
+  const degraded = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(degraded.text, /Top navigation and footer/u);
+  assert.match(degraded.regionNote, /was not found on this page/u);
+  assert.equal(degraded.regionApplied, undefined, "a degraded read is not a scoped one");
+
+  fake.state.evaluateMisses = false;
+  const retried = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.equal(opens(fake), 2, "the degrade stored nothing, so the region is attempted again");
+  assert.match(retried.text, /The article body/u, "and the retry gets the region, not a stored full page");
+  assert.equal(evaluateCalls(fake).length, 2);
+});
+
+// The warm: a region read navigated to the whole page anyway, so it stores that page under the
+// unscoped key too. The tool description's fallback — "read the region and extract on a later full
+// read" — is what this makes free; the region store rule (`worthStoring`) is untouched.
+
+test("a region hit warms the whole-page entry, so the fallback read costs no second navigation", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  const scoped = await tool.read({ url: REGION_URL, region: "article" });
+  assert.equal(scoped.regionApplied, true, "the navigation was a real region read");
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the warmed entry answered the whole-page caller");
+  assert.match(plain.text, /nav furniture/u, "and it was the whole page, not the region entry wearing a full key");
+  assert.equal(opens(fake), 1, "one navigation served both asks");
+  assert.equal(
+    fake.state.calls.filter((c) => c.path.includes("/snapshot")).length,
+    1,
+    "the second read cost zero snapshots as well as zero opens",
+  );
+});
+
+test("a region MISS still warms the whole-page entry: the miss note's own remedy is now free", async (t) => {
+  // The note says the page had no region; the caller's next move is the full read the description
+  // advertises. The navigation was already paid for and the page came from `/snapshot` — refusing to
+  // warm it on a miss made the advertised fallback always cost a second one.
+  const { fake, tool } = regionSetup(t, { evaluateMisses: true });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(out.regionNote, /was not found on this page/u, "a real miss, honestly noted");
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the remedy the note points at costs no second navigation");
+  assert.equal(opens(fake), 1);
+});
+
+test("a degraded region read still warms the whole-page entry — the navigation was real", async (t) => {
+  // Same argument as the miss: the page in hand came from `/snapshot`, so the whole-page caller can
+  // ride the navigation the degraded region read already paid for.
+  const { fake, tool } = regionSetup(t, { evaluateRoute: false });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(out.regionNote, /was not performed/u);
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the degrade cost the scoping, not the warm");
+  assert.equal(opens(fake), 1);
+});
+
+test("a thin full page warms nothing — the storable gate holds the warm too", async (t) => {
+  // The warm is not a second store rule: `storable` is the same bar the unscoped path applies, so an
+  // unfinished render cannot freeze under the full key just because a region ask was in the room.
+  const { fake, tool } = setup(t, {
+    snapshotScripts: new Map([["https://thin.test/", ['- heading "Nothing here" [level=1]']]]),
+    config: { read: { settlePollMs: 10 } },
+  });
+
+  await tool.read({ url: "https://thin.test/", region: "article" });
+  const plain = await tool.read({ url: "https://thin.test/" });
+
+  assert.equal(plain.fromCache, undefined, "a thin page warmed nothing under the full key");
+  assert.equal(opens(fake), 2, "and the plain read navigates again");
+});
+
+test("a waitFor+region read warms nothing: the pair stays outside the cache in both directions", async (t) => {
+  // The same `!params.schema && !params.waitFor` rule gates reads and writes, so a call with no key
+  // neither consults the full entry nor writes it — the pair keeps its cache-disabling role.
+  const { fake, tool } = regionSetup(t);
+
+  await tool.read({ url: REGION_URL, region: "article", waitFor: "#late" });
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, undefined, "nothing was warmed for it to ride");
+  assert.equal(opens(fake), 2, "so it navigated — neither direction touched the cache");
+});
+
+test("a scoped entry cannot answer a whole-page read, and the other way round", async (t) => {
+  // The `offset` precedent: whatever is not in the key is content another caller can be served.
+  const { fake, tool } = regionSetup(t);
+
+  const scoped = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(scoped.text, /The article body/u);
+
+  const full = await tool.read({ url: REGION_URL });
+  // The separation is proved by content, not cost: the region read's own navigation warmed the full
+  // entry (L8), so the whole-page caller rides it — and the region entry, were it ever served here,
+  // would have spoken the article body instead of the chrome.
+  assert.equal(full.fromCache, true, "the warmed full entry answered — never the region entry");
+  assert.match(full.text, /nav furniture/u, "and the chrome must be there to find");
+  assert.equal(opens(fake), 1, "the whole-page caller rode the region read's own navigation");
+
+  const again = await tool.read({ url: REGION_URL, region: "article" });
+  assert.equal(opens(fake), 1, "the region entry survived its neighbour");
+  assert.equal(again.fromCache, true);
+
+  // Both directions counted. The sequence above answers a full-page caller with a cold region key
+  // only; with the full entry landed first and the region key still cold, the scoped read must
+  // navigate rather than ride the page entry.
+  const other = "https://news.test/other";
+  fake.state.pageContents.set(other, CHROME_PAGE);
+  fake.state.regionContents.set(other, REGION_TEXT);
+  await tool.read({ url: other });
+  const scopedCold = await tool.read({ url: other, region: "article" });
+
+  assert.equal(opens(fake), 3, "a stored full page must not answer a scoped read either");
+  assert.match(scopedCold.text, /The article body/u, "and it got the region, not the chrome it could have been served");
+});
+
+test("region works alongside waitFor, both notes may appear, and the pair is never cached", async (t) => {
+  const { fake, tool, cache } = regionSetup(t, { waitSelectorMisses: true, evaluateMisses: true });
+
+  const out = await tool.read({ url: REGION_URL, region: "article", waitFor: "#late" });
+  await tool.read({ url: REGION_URL, region: "article", waitFor: "#late" });
+
+  assert.match(out.text, /Top navigation and footer/u);
+  assert.match(out.waitNote, /waitFor "#late" did not appear within 5000ms/u);
+  assert.match(out.regionNote, /region "article" was not found on this page/u, "two enhancements failed, both are admitted");
+  assert.equal(opens(fake), 2, "waitFor keeps its cache-disabling role with region along");
+  assert.equal(cache.size, 0);
+});
+
+test("a truncated region read pages in region coordinates, and the continuation replays from the cache", async (t) => {
+  // The coordinate check the stored region shape exists for: `nextOffset` addresses the region, so
+  // continuing at the reported offset returns the rest of the *region* — not the chrome the page
+  // would have served at that offset, and not the region's first screen again.
+  const longRegion = `[article start] ${"region prose for the coordinate check. ".repeat(70)}`;
+  const { fake, tool } = regionSetup(t, { regionContents: new Map([[REGION_URL, longRegion]]) });
+
+  const first = await tool.read({ url: REGION_URL, region: "article", maxChars: 100 });
+  assert.equal(first.truncated, true, "the budget sits under the region text");
+  assert.equal(first.totalChars, longRegion.length, "the size reported is the region's, not the page's");
+  assert.equal(first.nextOffset, 100, "the reported offset continues the region");
+  assert.equal(first.text, longRegion.slice(0, 100));
+  assert.doesNotMatch(first.text, /nav furniture/u, "the chrome never enters the budget");
+
+  const repeated = await tool.read({ url: REGION_URL, region: "article", maxChars: 100 });
+  assert.equal(repeated.fromCache, true, "the region entry answers the identical repeat");
+  const afterFirst = opens(fake);
+  const afterFirstEvaluates = evaluateCalls(fake).length;
+
+  const cont = await tool.read({ url: REGION_URL, region: "article", maxChars: 100, offset: first.nextOffset });
+  assert.equal(opens(fake), afterFirst + 1, "offset is part of the key, as it is for a page");
+  assert.equal(cont.text, longRegion.slice(100, 200), "the continuation returns the rest of the REGION...");
+  assert.doesNotMatch(cont.text, /nav furniture/u, "...not the chrome that lives at that offset on the page");
+  assert.equal(cont.truncated, true, "and it is still under budget");
+  assert.equal(cont.nextOffset, 200, "with its own nextOffset in region coordinates too");
+
+  const contAgain = await tool.read({ url: REGION_URL, region: "article", maxChars: 100, offset: 100 });
+  assert.equal(contAgain.fromCache, true, "the continuation entry answers the repeat");
+  assert.equal(opens(fake), afterFirst + 1, "and the repeat costs no navigation...");
+  assert.equal(evaluateCalls(fake).length, afterFirstEvaluates + 1, "...and no evaluate");
+});
+
+test("a sharer of a degraded region read gets the page with the note, and claims nothing else", async (t) => {
+  // `single-flight-cache-has-two-read-paths`: a shared hit carries facts about the stored value,
+  // never per-call claims. The note is a fact about the value — a sharer handed the degraded full
+  // page must not read it as scoped text — while age, settle cost and the re-fetch claim stay
+  // behind the paths that can evidence them.
+  const { fake, tool } = regionSetup(t, { evaluateMisses: true });
+
+  // Deterministic, the way the maxAgeMs sharer test is: `run` registers its in-flight entry in its
+  // synchronous prefix and `Promise.all` evaluates left to right, so the left read always produces.
+  const [producer, sharer] = await Promise.all([
+    tool.read({ url: REGION_URL, region: "article" }),
+    tool.read({ url: REGION_URL, region: "article" }),
+  ]);
+
+  assert.equal(opens(fake), 1, "two callers, one navigation");
+  assert.equal(evaluateCalls(fake).length, 1, "and one evaluate between them");
+  for (const [who, out] of [["the producer", producer], ["the sharer", sharer]]) {
+    assert.match(out.text, /Top navigation and footer/u, `${who} got the page`);
+    assert.equal(out.regionNote, 'region "article" was not found on this page', `${who} was told the scoping failed — a full page without its note is indistinguishable from scoped text`);
+    assert.equal(out.fromCache, undefined, `${who} rode a navigation, not a cache hit`);
+    assert.equal("pageAgeMs" in out, false, `${who} has no stored page to date`);
+    assert.equal("settledInMs" in out, false, `${who} did not spend settle time it did not pay for`);
+    assert.equal("refetched" in out, false, `${who} has no stale rejection for the claim to explain`);
+  }
+
+  // The hit counterpart: a shared success carries its text and no note.
+  fake.state.evaluateMisses = false;
+  const [hitProducer, hitSharer] = await Promise.all([
+    tool.read({ url: REGION_URL, region: "article" }),
+    tool.read({ url: REGION_URL, region: "article" }),
+  ]);
+
+  assert.equal(opens(fake), 2, "the degrade stored nothing, so this pair navigated for itself");
+  for (const [who, out] of [["the producer", hitProducer], ["the sharer", hitSharer]]) {
+    assert.equal(out.text, REGION_TEXT, `${who} got the region`);
+    assert.equal(out.regionNote, undefined, `${who} has nothing to admit about a scoping that worked`);
+  }
+});
+
+test("region + fresh replaces the region entry and warms the fresh page — never region text under the full key", async (t) => {
+  const { fake, tool, cache } = regionSetup(t);
+
+  const scoped = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(scoped.text, /The article body/u);
+  const full = await tool.read({ url: REGION_URL });
+  assert.match(full.text, /nav furniture/u);
+  assert.equal(opens(fake), 1, "the whole-page read rode the scoped read's own navigation (L8's warm)");
+  // The key contract, pinned as the full-page tests pin theirs: one sentinel, inside the key function.
+  assert.notEqual(cache.get("read:https://news.test/post:0:article"), undefined, "the region entry sits under the region key");
+  assert.notEqual(cache.get("read:https://news.test/post:0:full"), undefined, "the page entry under the full key");
+
+  // The region changes server-side; only a forced read goes and looks.
+  fake.state.regionContents.set(REGION_URL, "REWRITTEN: a fresh article body, none of the old phrasing.");
+  const forced = await tool.read({ url: REGION_URL, region: "article", fresh: true });
+  assert.equal(opens(fake), 2, "fresh navigated — the only two navigations are the scoped read and this one");
+  assert.equal(forced.fromCache, undefined, "a navigated page must not be labelled as cached");
+  assert.match(forced.text, /REWRITTEN/u);
+
+  const afterFull = await tool.read({ url: REGION_URL });
+  // The forced read rewrites the region key with region text and refreshes the full key with the
+  // fresh whole page — the drift this pins is region text under the full key, which the page here
+  // still would not be if it had.
+  assert.equal(opens(fake), 2, "the plain read rode the full-page entry — the forced region write stays off it as region text");
+  assert.equal(afterFull.fromCache, true);
+  assert.match(afterFull.text, /nav furniture/u, "and it is still the page, not the region written under the wrong key");
+  assert.doesNotMatch(afterFull.text, /REWRITTEN/u, "the region's text never crosses into the full entry");
+
+  const afterScoped = await tool.read({ url: REGION_URL, region: "article" });
+  assert.equal(opens(fake), 2);
+  assert.equal(afterScoped.fromCache, true, "the region entry was replaced, not left behind");
+  assert.match(afterScoped.text, /REWRITTEN/u);
+});
+
+test("the region key is built from the normalized url, so one page is one entry however it is spelled", async (t) => {
+  // `pageCacheKey` parses rather than pastes: keying on the raw ask would split host-case spellings
+  // into two entries, and the fold the key promises would exist in the comment only.
+  const spelled = "https://NEWS.test/post";
+  const { fake, tool, cache } = regionSetup(t, {
+    pageContents: new Map([[spelled, CHROME_PAGE]]),
+    regionContents: new Map([[spelled, REGION_TEXT]]),
+  });
+
+  const first = await tool.read({ url: spelled, region: "article" });
+  assert.equal(opens(fake), 1, "the first spelling navigated");
+  const again = await tool.read({ url: REGION_URL, region: "article" });
+
+  assert.equal(opens(fake), 1, "the differently-cased spelling hit the same entry");
+  assert.equal(again.fromCache, true);
+  assert.equal(again.text, first.text);
+  assert.notEqual(cache.get("read:https://news.test/post:0:article"), undefined, "and it sits under the normalized key");
+});
+
+test("the region note reaches the model in brackets, the way the wait note does", async (t) => {
+  const { config, client, cache } = regionSetup(t, { evaluateMisses: true });
+  const extension = createExtension({ config, client, cache, userId: "u1" });
+
+  const outcome = await extension.read({ url: REGION_URL, region: "article" });
+
+  assert.match(outcome.text, /Top navigation and footer/u);
+  assert.match(outcome.text, /\[region "article" was not found on this page\]/u, "the model must see the scoping did not happen");
+  assert.doesNotMatch(outcome.text, /read scoped to/u, "the scoping claim belongs to hits only");
+});
+
+test("a region hit names the scoping in brackets, so scoped text is not just a short page", async (t) => {
+  // F2's prose half: with no note at all, a returned region is indistinguishable from a whole page
+  // that happened to look short — the model cannot tell that nav/footer were dropped.
+  const { config, client, cache } = regionSetup(t);
+  const extension = createExtension({ config, client, cache, userId: "u1" });
+
+  const outcome = await extension.read({ url: REGION_URL, region: "article" });
+
+  assert.match(outcome.text, /The article body/u);
+  assert.match(
+    outcome.text,
+    new RegExp(`\\[read scoped to "article" — the page was ${CHROME_PAGE.length} chars, nav/footer excluded\\]`, "u"),
+    "one bracketed line naming the scoping and the full page size",
+  );
+});
+
+test("a thin page with a region hit puts the PAGE's size in the thin note, not the region's", async (t) => {
+  // F2's arithmetic half: on a hit `totalChars` speaks region coordinates, so printing it in "page
+  // was still only N chars" would report the article's size as the page's. The thinness was judged
+  // on the whole page, and that is the number the note has to carry.
+  const thinPage = '- heading "Nothing here" [level=1]';
+  const { config, client, cache } = setup(t, {
+    snapshotScripts: new Map([[REGION_URL, [thinPage]]]),
+    regionContents: new Map([[REGION_URL, REGION_TEXT]]),
+    config: { read: { waitForSettleMs: 60, settlePollMs: 10 } },
+  });
+  const extension = createExtension({ config, client, cache, userId: "u1" });
+
+  const outcome = await extension.read({ url: REGION_URL, region: "article" });
+
+  assert.match(outcome.text, new RegExp(`\\[page was still only ${thinPage.length} chars`, "u"), "the PAGE's count...");
+  assert.doesNotMatch(outcome.text, new RegExp(`still only ${REGION_TEXT.length} chars`, "u"), "...not the region's");
 });

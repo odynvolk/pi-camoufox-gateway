@@ -71,7 +71,7 @@ Searches through the browser and returns ranked titles, urls and snippets.
 - `resolve: true` turns Google's `google.com/goto?url=…` wrappers into final urls. It costs one
   extra page load per result and runs at most three tabs at a time, so it is off by default.
 
-### `camoufox_read(url, maxChars?, offset?, waitFor?, schema?, fresh?, maxAgeMs?)`
+### `camoufox_read(url, maxChars?, offset?, waitFor?, schema?, region?, fresh?, maxAgeMs?)`
 
 Loads a page in the browser and returns its text.
 
@@ -114,13 +114,29 @@ Loads a page in the browser and returns its text.
   `properties` is refused too. All of it is checked before the navigation: a schema that cannot address
   anything is a typo, and the gateway's own answer to one costs a page load and arrives as
   `gateway_error`.
+- `region: "article"` scopes the read to the page's content region — the largest non-empty `article`,
+  `[role=main]`, `main` in that priority (a first `<article>` on a card index is a teaser), as plain
+  DOM text. It is a closed token: the expression behind it
+  is owned by this repo (ADR-0004 — `docs/adr/0004-closed-token-over-evaluate-is-not-an-evaluate-exposure.md`),
+  and anything other than `"article"` is refused as `unsupported` before anything is fetched. So is
+  `region` with `schema`: a scoped read carries no refs for an `x-ref` to point at, and the refusal names
+  both and the way out. `maxChars` budgets the region text and `offset` continues it — the pagination fields
+  speak region coordinates. Every miss costs the scoping and not the read: no match, text too large to
+  scope, an engine refusal, a
+  hang (bounded by `read.evaluateTimeoutMs`), a gateway without the route, and the full page comes back with a `regionNote` naming which it was.
+  The text is DOM text, not an accessibility-tree rendering: its whitespace and exclusions may differ from
+  what an unscoped read of the same page returns.
 - **Reads are cached for `cache.pageMs` (10 min) per pi session.** A second read of the same url at
   the same `offset` comes back without opening a tab, and the output says it was served from cache.
   `maxChars` does not split the cache — it is a slice of a page already held — but `offset` does,
-  because the gateway returns a window rather than a page. Requests carrying `waitFor` or `schema`
-  always navigate: a stored snapshot can neither confirm a selector nor supply live refs. The cache is
-  an in-process map that lives and dies with the pi session, so a `maxAgeMs` longer than the session
-  holding it is inert — it is never reached, and never refused for being long.
+  because the gateway returns a window rather than a page. `region` splits it the same way: a scoped
+  entry never answers a whole-page read and a whole-page entry never answers a scoped one, and a read
+  that came back unscoped under a `regionNote` is never stored under the region key — but the navigation
+  it paid for warms the unscoped entry, so the full read that note points at costs no second navigation. Requests carrying `waitFor` or `schema`
+  always navigate: a stored snapshot can neither confirm a selector nor supply live refs — and a `region`
+  read that also carries `waitFor` navigates every time, because the wait is a temporal effect no key can
+  name. The cache is an in-process map that lives and dies with the pi session, so a `maxAgeMs` longer than
+  the session holding it is inert — it is never reached, and never refused for being long.
 - **`maxAgeMs` answers the other freshness question — how old is acceptable — where `fresh` answers now
   or not.** A stored page younger than it answers with no tab opened, an older one is re-fetched and the
   output says so and names the age that cost it — except where another call's navigation served that page
@@ -203,6 +219,7 @@ Environment: `CAMOUFOX_GATEWAY_URL`, `CAMOUFOX_API_KEY`, `CAMOUFOX_CONFIG_PATH`,
 | `read.settlePollMs` | 300 | gap between those polls |
 | `read.settleMinChars` | 1500 | below this the page is treated as not yet rendered |
 | `read.waitForTimeoutMs` | 5000 | deadline handed to the gateway for an explicit `waitFor`, capped at `timeoutMs` |
+| `read.evaluateTimeoutMs` | 5000 | per-request deadline for the `region` attempt's `/evaluate`, capped at `timeoutMs`; a hang degrades to the full page with a note |
 | `search.maxResults` | 10 | whole number from 1 to 10; refused above, because one engine page is 10 wide and there is no pagination to ask for |
 | `blockedHosts` | `[]` | applied to every destination we open or read back, incl. `resolve: true` and redirects; the gateway enforces none |
 | `network.allowPrivateHosts` | `false` | let tabs open loopback/RFC1918/link-local addresses |
@@ -216,7 +233,8 @@ the wrong gateway.
 Values that are individually valid but cannot both be true are refused too, naming both keys:
 `read.settlePollMs` has to be below `read.waitForSettleMs` (at or above it the page is polled exactly
 once, and the budget stops meaning anything), `read.waitForTimeoutMs` below `timeoutMs` (the client
-aborts any request at `timeoutMs`, so a longer selector deadline could never be reached), and
+aborts any request at `timeoutMs`, so a longer selector deadline could never be reached),
+`read.evaluateTimeoutMs` below `timeoutMs` (the same abort bounds the region attempt), and
 `read.defaultMaxChars` at or below `read.maxCharsCeiling` (above it, the default is capped on every
 read that omits `maxChars` — which is most of them, and none of them mentions a ceiling).
 
@@ -239,7 +257,8 @@ The keys a caller can rely on:
 | `truncated` / `hasMore` | our budget cut it / the gateway says more exists |
 | `totalChars` | the whole page, not what this call returned |
 | `nextOffset` | a number when more is coming, `null` when it is not |
-| `refsCount` | refs on the page, which is what a `schema`'s `x-ref` points at |
+| `refsCount` | refs on the page, which is what a `schema`'s `x-ref` points at — 0 on a scoped region read, which carries none |
+| `regionNote` | why a `region` read came back unscoped — not found, refused, or not performed; absent when the scoping happened |
 | `error` | `{ code, message }`, present only on a failed call |
 
 A failure returns the same shape rather than a different one: `url` is the url you asked for, `text` is
@@ -252,7 +271,8 @@ the rest — is only filled in by a call that got that far: a failed one carries
 codes that get a diagnosis (see Error codes).
 
 A read also reports what it is doing while it does it: opening the tab, holding for a `waitFor` selector,
-and re-snapshotting a page that has not finished rendering. Those reach pi's tool updates, not the model.
+extracting a `region`, and re-snapshotting a page that has not finished rendering. Those
+reach pi's tool updates, not the model.
 
 ## Error codes
 

@@ -38,6 +38,8 @@ export function createFakeGateway(options = {}) {
     consentWallOn: null, // userId set that hits consent instead of a SERP
     snapshotLimit: 20000,
     pageContents: new Map(), // url -> snapshot text
+    regionContents: new Map(), // url -> the region text `/evaluate` answers with; never invented for an unregistered url
+    evaluateUnmatched: [], // tab.url of every `/evaluate` lookup that found no region — every honest miss, the consumer decides what it means
     resolveFailures: new Set(), // goto urls that never resolve
     failSnapshot: false,
     failOpen: false,
@@ -45,6 +47,10 @@ export function createFakeGateway(options = {}) {
     snapshotScripts: new Map(), // url -> successive snapshot texts (a page that renders late)
     redirectAfterOpen: new Map(), // url -> where the page navigates itself once the tab is open
     waitRoute: true, // false simulates a gateway with no POST /tabs/{id}/wait
+    evaluateRoute: true, // false simulates a gateway with no POST /tabs/{id}/evaluate
+    evaluateMisses: false, // true answers { ok: true, result: null }: the page has no region
+    evaluateError: null, // string: the engine refused, e.g. "SecurityError: ..."; "" answers the bare {ok:false} the recorded contract declares
+    evaluateHangsForMs: 0, // the gateway holds /evaluate past our per-request deadline, ignoring its own timeout
     waitSelectorMisses: false, // true answers { ok: false }: the selector never appeared
     waitError: null, // string: the gateway refused the wait, e.g. "Invalid selector"
     waitBody: undefined, // anything: answers /wait with exactly this, for shapes we must interpret
@@ -293,6 +299,30 @@ export function createFakeGateway(options = {}) {
         if (state.waitError) return json({ ok: false, error: state.waitError, tabId });
         if (state.waitSelectorMisses) return json({ ok: false, tabId });
         return json({ ok: true, tabId });
+      }
+
+      // Gated on the knob rather than answering its own 404 (unlike /wait): with the route "missing" the
+      // request must fall through to the bottom `Cannot POST` 404, which is what the client's
+      // route-missing check keys on. The expression is not interpreted here: the fake answers per
+      // registered url, and U3 pins the call body in the call log instead.
+      if (state.evaluateRoute && method === "POST" && sub === "/evaluate") {
+        if (state.evaluateHangsForMs) await sleep(state.evaluateHangsForMs);
+        // Only a string scripts a refusal: `undefined`/`null` mean nothing was scripted — a helper
+        // building options conditionally produces `evaluateError: undefined`, which is not a refusal.
+        if (typeof state.evaluateError === "string") {
+          return json(state.evaluateError === "" ? { ok: false, tabId } : { ok: false, error: state.evaluateError, tabId });
+        }
+        if (state.evaluateMisses) {
+          state.evaluateUnmatched.push(tab.url); // a scripted miss is still a miss the consumer may want counted
+          return json({ ok: true, result: null });
+        }
+        // No invention: a url nobody registered has no region, and a live `?.innerText` miss is
+        // `{ok:true, result:null}` — not an error, not a 404. Every such answer records the url in
+        // `evaluateUnmatched`: a mistyped or redirected registration key is indistinguishable from a
+        // page with no region on the answer alone, so the consumer gets the evidence, not a verdict.
+        const region = state.regionContents.get(tab.url) ?? null;
+        if (region === null) state.evaluateUnmatched.push(tab.url);
+        return json({ ok: true, result: region });
       }
 
       if (method === "GET" && sub === "/links") {

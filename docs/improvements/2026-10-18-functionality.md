@@ -20,12 +20,15 @@ not ship: it closed on measurement, and what closed it is written up under "Deli
 instead of being deleted with it, because the sentence it was founded on is still upstream and still
 true-sounding.
 
-2.6 is the one shipped item that stayed, and it stayed deliberately: closed **in place** — heading, label and
+2.6 is the shipped item that stayed, and it stayed deliberately: closed **in place** — heading, label and
 prose kept, `### X.n — closed: …`, the form
 [2026-10-18-code.md](./2026-10-18-code.md) uses for every correctness item. Deleting it would have thrown
 away the two things a reader cannot recover from the code — why the tolerance is milliseconds and not Jina's
 seconds, and why the age is printed on a hit nobody asked for — and 2.7 below is filed under its name, so an
-item with a successor citing it cannot be deleted and stay readable. Tier 2 now has no 2.4 and a closed 2.6.
+item with a successor citing it cannot be deleted and stay readable. 1.2 closed the same way when region
+scoping shipped (2026-12-13), for the same kind of reason: its text is the `evaluate` refusal the feature
+had to be reconciled with, and deleting the refusal would have left the shipped item's answer citing
+nothing. Tier 1 now has 1.1 and a closed 1.2; Tier 2 has no 2.4 and a closed 2.6.
 
 Evidence base: a full functional profile of `src/`, plus the gateway's own recorded OpenAPI
 contract. "Reachable" below means *the gateway does this today and we simply don't call it* — a
@@ -33,16 +36,17 @@ stronger claim than "needs upstream work", and worth keeping the two separate.
 
 ## The finding that reframes the roadmap
 
-**The gateway exposes 36 endpoints and 14 search macros. This client consumes 9 endpoints and no
+**The gateway exposes 36 endpoints and 14 search macros. This client consumes 10 endpoints and no
 macros.**
 
 Recounted against `ENDPOINTS` and `tests/fixtures/openapi.json` when the navigate endpoint went away, not
-copied forward from the last count — the endpoint half was last taken at `68d1e14`, and a number this
-doc's own argument rests on is worth re-measuring rather than inheriting:
+copied forward from the last count — the endpoint half was last taken at `f39cf62`, which made it ten by
+adding `evaluate` for region scoping, and a number this doc's own argument rests on is worth re-measuring
+rather than inheriting:
 
 | Claim | Evidence |
 | --- | --- |
-| 9 of 36 endpoints | `ENDPOINTS` — `src/gateway.ts` |
+| 10 of 36 endpoints | `ENDPOINTS` — `src/gateway.ts` |
 | 0 of 14 macros | `const SEARCH_URL` — `src/engines/google.ts` opens the results page directly; see [2026-10-27-google-direct-open-serp.md](../plans/2026-10-27-google-direct-open-serp.md) |
 | `trace` / `sessionKey` / `listItemId` / `includeScreenshot` never sent | 0 occurrences anywhere in `src/` |
 | Gateway surface is 36 paths, v1.14.0 | `tests/fixtures/openapi.json` (recorded from the live gateway) |
@@ -83,7 +87,7 @@ snapshot loop. Add a per-result char budget and degrade to snippets on failure.
 > shot. Accept only with: opt-in, per-result budget, per-result url header so provenance stays
 > explicit, and the address guard unchanged.
 
-### 1.2 Scope `read` to a content region
+### 1.2 — closed: Scope `read` to a content region
 
 **Outcome:** `camoufox_read(url, { region: "article" })` returns the article, not the nav, footer,
 and cookie banner.
@@ -106,6 +110,39 @@ expression template, **or** ask upstream for first-class region scoping.
 > ⚠️ Never expose raw `expression`. A validated CSS `region` only, and **refuse selectors matching
 > form controls** — a selector can reach `input[value]` and `document.cookie`, which turns a read
 > tool into a credential reader.
+
+**Shipped on `feat/read-region-scoping` (2026-12-13)** — plan `docs/plans/archive/2026-12-13-region-scoped-read.md`,
+units U1–U4, commits `f39cf62`..`f9c7374` — with the second fork taken: route B, a fixed internal expression
+template over `POST /tabs/{tabId}/evaluate`. The warning above is honoured by construction rather than by
+validation: `region` is a closed token held at runtime (`src/config.ts` → `export const REGION_NAMES`),
+and the schema is `Type.Enum` over that same list rather than a separate literal, and the expression
+behind it is one repo-owned constant
+(`src/tools/read.ts` → `export const REGION_EXPRESSION`: `article` → `[role=main]` → `main`, the largest
+non-empty match within each group, whitespace-only a miss) that no caller contributes a character to — and
+`tests/read-tool.test.mjs` → `region 'article' returns the content region, none of the chrome, and only the pinned template`
+records the call to prove it. `region` + `schema` is refused before anything is fetched,
+code `unsupported`, naming both and the way out: refs come from the whole page, so a scoped read cannot
+answer a schema.
+
+**Every miss costs the scoping and not the read.** No match, an engine `{ok:false}`, a hang, a gateway with
+no route, 409/503, a tab taken after the snapshot: the full page comes back with a `regionNote` naming which
+it was, and only `aborted` propagates — `waitFor`'s posture, reused for the same reason. The evaluate runs
+after the settle loop, because a skeleton's `<article>` is not the article.
+
+**The cache key gained region beside offset** — scoped and whole-page entries are separate, a degraded
+scoped read stores nothing (a failure in region clothing), and `region` + `waitFor` always navigates because
+`waitFor` keeps its cache-disabling role. `maxChars` budgets the region text, and `offset` continues it in
+region coordinates.
+
+**The endpoint question is settled by**
+`docs/adr/0004-closed-token-over-evaluate-is-not-an-evaluate-exposure.md`:
+raw `evaluate` stays refused — the refusal in "Deliberately leave alone" stands — and the client's single
+internal call site is what the ADR governs, a second call site amending it. The scoped text is DOM text and
+may differ in whitespace and exclusions from an unscoped accessibility-tree read of the same page; the
+README says so, per the premise signed 2026-12-13.
+
+**Scope:** small–medium, as filed, and shipped so. **Reachable:** became reachable through the one endpoint
+this doc refused to expose — refused to the model, used by the tool.
 
 ## Tier 2 — clear value, a real cost or caveat
 
@@ -306,7 +343,11 @@ timid.
   just to make refs reliable. Interaction turns a two-tool, stateless, idempotent extension into a
   stateful session API — and breaks `readOnlyHint: true`.
 - **Raw `evaluate`.** The one reachable endpoint to actively refuse. It converts a read tool into
-  arbitrary code execution in an arbitrary origin.
+  arbitrary code execution in an arbitrary origin. The refusal stands — it is about the model-facing
+  surface, and 1.2 shipped without touching it. The client's own single internal use
+  (`src/tools/read.ts` → `const evaluated = await client.evaluate(`) is governed by
+  `docs/adr/0004-closed-token-over-evaluate-is-not-an-evaluate-exposure.md`: closed token, one pinned
+  repo-owned template, one call site — a second call site amends the ADR.
 - **`upload`.** Writes to the gateway host from a model-facing call; needs a filesystem trust
   boundary this repo has no business owning.
 - **Defaulting `read` to `innerText`.** Rejected in review already, and nothing found here reopens
