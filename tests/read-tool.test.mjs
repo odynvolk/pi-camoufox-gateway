@@ -503,6 +503,51 @@ test("a trailing slash, an encoded dot and a path parameter do not hide the suff
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "and none of them opened a tab");
 });
 
+test("a redirect to a file is refused at the destination, before the settle budget is spent", async (t) => {
+  // The expensive miss the request-url check cannot see: a wrapper that lands on `report.pdf`. The
+  // resolved destination is in hand from `openTab` — checking it there is what keeps this from paying
+  // the whole settle poll before the wrong `empty_page`. Mirrors the settle assertion of the wall test.
+  const { fake, tool } = setup(t, {
+    redirects: new Map([["https://x.test/download", "https://x.test/report.pdf"]]),
+    config: { read: { settlePollMs: 10 } },
+  });
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the destination classifies even though the request url did not");
+  assert.equal(error.details.url, "https://x.test/report.pdf", "details name the destination that was classified");
+  assert.equal(error.details.suffix, "pdf");
+  assert.equal(error.details.requested, "https://x.test/download", "and the url the caller actually sent");
+  assert.match(error.message, /x\.test\/download/u, "the message names both urls — provenance stays honest");
+  assert.match(error.message, /redirects to/u, "and says which one is which");
+  assert.equal(fake.state.calls.filter((c) => c.path.includes("/snapshot")).length, 0, "no settle poll was spent on a file");
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 1, "one tab, opened and refused");
+  assert.equal(
+    fake.state.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/tabs/")).length,
+    1,
+    "and the tab was closed — the throw rides the finally",
+  );
+});
+
+test("a stored page whose destination names a file is refused on the cache hit", async (t) => {
+  // A cached value is not credible about its own provenance — the same rule that re-runs the address
+  // guard on a hit re-runs the classifier on it. Direct `cache.set` is this suite's existing idiom for
+  // an entry the read paths themselves could no longer produce.
+  const { fake, tool, cache } = setup(t);
+  cache.set(
+    "read:https://x.test/download:0:full",
+    { url: "https://x.test/report.pdf", text: "a stored file", refsCount: 0, truncated: false, totalChars: 10, hasMore: false, nextOffset: 10 },
+    10 * 60 * 1000,
+  );
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the stored destination classifies on the strength of nothing but itself");
+  assert.equal(error.details.url, "https://x.test/report.pdf");
+  assert.equal(error.details.suffix, "pdf");
+  assert.equal(opens(fake), 0, "a refused cache hit never falls through to a navigation");
+});
+
 test("a host that names a file is still a host, and it reads", async (t) => {
   // The suffix is a claim about the url's path and nothing else — `https://download.zip` is a host,
   // and refusing it would refuse every page served from it.

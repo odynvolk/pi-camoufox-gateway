@@ -352,14 +352,21 @@ export function readTool(deps: ReadToolDeps) {
     return (NON_HTML_SUFFIXES as readonly string[]).includes(suffix) ? (suffix as NonHtmlSuffix) : undefined;
   }
 
-  /** A url naming a file no browser renders as text is refused from the url alone — see `run`. */
-  function assertReadsAsPage(url: string): void {
+  /**
+   * A url naming a file no browser renders as text is refused — from the url alone before a tab, and
+   * from the resolved destination right after one (see `run` and `navigate`). `requested` names the
+   * url the caller sent when the refused one is where a redirect landed, so the message never credits
+   * the destination to a caller who never asked for it.
+   */
+  function assertReadsAsPage(url: string, requested?: string): void {
     const suffix = claimedSuffix(url);
     if (suffix === undefined) return;
     throw new GatewayError(
       "non_html_resource",
-      `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`,
-      { details: { url, suffix } },
+      requested === undefined || requested === url
+        ? `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
+        : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — the tab was closed`,
+      { details: { url, suffix, ...(requested === undefined ? {} : { requested }) } },
     );
   }
 
@@ -582,6 +589,12 @@ export function readTool(deps: ReadToolDeps) {
     const tab = await client.openTab({ userId, url: params.url, signal: params.signal });
     let waitNote: string | undefined;
     try {
+      // The earliest honest moment: a wrapper url says nothing about what it redirects to, and the
+      // resolved destination is in hand before the selector wait, the settle poll and the wall check —
+      // none of which a file deserves to pay for. Throwing inside the `try` keeps the `finally` closing
+      // the tab.
+      assertReadsAsPage(tab.url, params.url);
+
       if (params.waitFor) {
         params.onProgress?.(`waiting for "${params.waitFor}"`);
         const wait = await client.waitFor({
@@ -775,8 +788,10 @@ export function readTool(deps: ReadToolDeps) {
         const stored = hit.value as SnapshotResult & { regionApplied?: true; regionPageChars?: number };
         // Re-checked, not trusted. `blockedHosts` and `allowPrivateHosts` are config the user can
         // change between two calls; the stored page cannot have changed with them, so it is measured
-        // against them again rather than served on the strength of an older decision.
+        // against them again rather than served on the strength of an older decision. A stored value
+        // is likewise not credible about its own kind — the classifier runs on it again.
         assertDestinationAllowed(stored.url);
+        assertReadsAsPage(stored.url);
         return outcomeFrom(stored, params, {
           // The requested url, not the stored one: this field exists to stand in when a snapshot
           // reports no destination, and the url we asked for is the one piece of location that the
