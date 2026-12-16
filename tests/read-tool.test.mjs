@@ -1701,6 +1701,84 @@ test("a degraded region read never stores under the region key", async (t) => {
   assert.equal(evaluateCalls(fake).length, 2);
 });
 
+// The warm: a region read navigated to the whole page anyway, so it stores that page under the
+// unscoped key too. The tool description's fallback — "read the region and extract on a later full
+// read" — is what this makes free; the region store rule (`worthStoring`) is untouched.
+
+test("a region hit warms the whole-page entry, so the fallback read costs no second navigation", async (t) => {
+  const { fake, tool } = regionSetup(t);
+
+  const scoped = await tool.read({ url: REGION_URL, region: "article" });
+  assert.equal(scoped.regionApplied, true, "the navigation was a real region read");
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the warmed entry answered the whole-page caller");
+  assert.match(plain.text, /nav furniture/u, "and it was the whole page, not the region entry wearing a full key");
+  assert.equal(opens(fake), 1, "one navigation served both asks");
+  assert.equal(
+    fake.state.calls.filter((c) => c.path.includes("/snapshot")).length,
+    1,
+    "the second read cost zero snapshots as well as zero opens",
+  );
+});
+
+test("a region MISS still warms the whole-page entry: the miss note's own remedy is now free", async (t) => {
+  // The note says the page had no region; the caller's next move is the full read the description
+  // advertises. The navigation was already paid for and the page came from `/snapshot` — refusing to
+  // warm it on a miss made the advertised fallback always cost a second one.
+  const { fake, tool } = regionSetup(t, { evaluateMisses: true });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(out.regionNote, /was not found on this page/u, "a real miss, honestly noted");
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the remedy the note points at costs no second navigation");
+  assert.equal(opens(fake), 1);
+});
+
+test("a degraded region read still warms the whole-page entry — the navigation was real", async (t) => {
+  // Same argument as the miss: the page in hand came from `/snapshot`, so the whole-page caller can
+  // ride the navigation the degraded region read already paid for.
+  const { fake, tool } = regionSetup(t, { evaluateRoute: false });
+
+  const out = await tool.read({ url: REGION_URL, region: "article" });
+  assert.match(out.regionNote, /was not performed/u);
+
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, true, "the degrade cost the scoping, not the warm");
+  assert.equal(opens(fake), 1);
+});
+
+test("a thin full page warms nothing — the storable gate holds the warm too", async (t) => {
+  // The warm is not a second store rule: `storable` is the same bar the unscoped path applies, so an
+  // unfinished render cannot freeze under the full key just because a region ask was in the room.
+  const { fake, tool } = setup(t, {
+    snapshotScripts: new Map([["https://thin.test/", ['- heading "Nothing here" [level=1]']]]),
+    config: { read: { settlePollMs: 10 } },
+  });
+
+  await tool.read({ url: "https://thin.test/", region: "article" });
+  const plain = await tool.read({ url: "https://thin.test/" });
+
+  assert.equal(plain.fromCache, undefined, "a thin page warmed nothing under the full key");
+  assert.equal(opens(fake), 2, "and the plain read navigates again");
+});
+
+test("a waitFor+region read warms nothing: the pair stays outside the cache in both directions", async (t) => {
+  // The same `!params.schema && !params.waitFor` rule gates reads and writes, so a call with no key
+  // neither consults the full entry nor writes it — the pair keeps its cache-disabling role.
+  const { fake, tool } = regionSetup(t);
+
+  await tool.read({ url: REGION_URL, region: "article", waitFor: "#late" });
+  const plain = await tool.read({ url: REGION_URL });
+
+  assert.equal(plain.fromCache, undefined, "nothing was warmed for it to ride");
+  assert.equal(opens(fake), 2, "so it navigated — neither direction touched the cache");
+});
+
 test("a scoped entry cannot answer a whole-page read, and the other way round", async (t) => {
   // The `offset` precedent: whatever is not in the key is content another caller can be served.
   const { fake, tool } = regionSetup(t);
@@ -1709,11 +1787,15 @@ test("a scoped entry cannot answer a whole-page read, and the other way round", 
   assert.match(scoped.text, /The article body/u);
 
   const full = await tool.read({ url: REGION_URL });
-  assert.equal(opens(fake), 2, "a whole-page read must not be served the region entry");
+  // The separation is proved by content, not cost: the region read's own navigation warmed the full
+  // entry (L8), so the whole-page caller rides it — and the region entry, were it ever served here,
+  // would have spoken the article body instead of the chrome.
+  assert.equal(full.fromCache, true, "the warmed full entry answered — never the region entry");
   assert.match(full.text, /nav furniture/u, "and the chrome must be there to find");
+  assert.equal(opens(fake), 1, "the whole-page caller rode the region read's own navigation");
 
   const again = await tool.read({ url: REGION_URL, region: "article" });
-  assert.equal(opens(fake), 2, "the region entry survived its neighbour");
+  assert.equal(opens(fake), 1, "the region entry survived its neighbour");
   assert.equal(again.fromCache, true);
 
   // Both directions counted. The sequence above answers a full-page caller with a cold region key
@@ -1725,7 +1807,7 @@ test("a scoped entry cannot answer a whole-page read, and the other way round", 
   await tool.read({ url: other });
   const scopedCold = await tool.read({ url: other, region: "article" });
 
-  assert.equal(opens(fake), 4, "a stored full page must not answer a scoped read either");
+  assert.equal(opens(fake), 3, "a stored full page must not answer a scoped read either");
   assert.match(scopedCold.text, /The article body/u, "and it got the region, not the chrome it could have been served");
 });
 
@@ -1813,13 +1895,14 @@ test("a sharer of a degraded region read gets the page with the note, and claims
   }
 });
 
-test("region + fresh replaces only the region entry, and the full-page entry keeps answering", async (t) => {
+test("region + fresh replaces the region entry and warms the fresh page — never region text under the full key", async (t) => {
   const { fake, tool, cache } = regionSetup(t);
 
   const scoped = await tool.read({ url: REGION_URL, region: "article" });
   assert.match(scoped.text, /The article body/u);
   const full = await tool.read({ url: REGION_URL });
   assert.match(full.text, /nav furniture/u);
+  assert.equal(opens(fake), 1, "the whole-page read rode the scoped read's own navigation (L8's warm)");
   // The key contract, pinned as the full-page tests pin theirs: one sentinel, inside the key function.
   assert.notEqual(cache.get("read:https://news.test/post:0:article"), undefined, "the region entry sits under the region key");
   assert.notEqual(cache.get("read:https://news.test/post:0:full"), undefined, "the page entry under the full key");
@@ -1827,17 +1910,21 @@ test("region + fresh replaces only the region entry, and the full-page entry kee
   // The region changes server-side; only a forced read goes and looks.
   fake.state.regionContents.set(REGION_URL, "REWRITTEN: a fresh article body, none of the old phrasing.");
   const forced = await tool.read({ url: REGION_URL, region: "article", fresh: true });
-  assert.equal(opens(fake), 3, "fresh navigated");
+  assert.equal(opens(fake), 2, "fresh navigated — the only two navigations are the scoped read and this one");
   assert.equal(forced.fromCache, undefined, "a navigated page must not be labelled as cached");
   assert.match(forced.text, /REWRITTEN/u);
 
   const afterFull = await tool.read({ url: REGION_URL });
-  assert.equal(opens(fake), 3, "the plain read rode the full-page entry — the forced write did not replace it");
+  // The forced read rewrites the region key with region text and refreshes the full key with the
+  // fresh whole page — the drift this pins is region text under the full key, which the page here
+  // still would not be if it had.
+  assert.equal(opens(fake), 2, "the plain read rode the full-page entry — the forced region write stays off it as region text");
   assert.equal(afterFull.fromCache, true);
   assert.match(afterFull.text, /nav furniture/u, "and it is still the page, not the region written under the wrong key");
+  assert.doesNotMatch(afterFull.text, /REWRITTEN/u, "the region's text never crosses into the full entry");
 
   const afterScoped = await tool.read({ url: REGION_URL, region: "article" });
-  assert.equal(opens(fake), 3);
+  assert.equal(opens(fake), 2);
   assert.equal(afterScoped.fromCache, true, "the region entry was replaced, not left behind");
   assert.match(afterScoped.text, /REWRITTEN/u);
 });

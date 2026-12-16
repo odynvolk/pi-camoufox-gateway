@@ -705,6 +705,19 @@ export function readTool(deps: ReadToolDeps) {
     // nor writes: a stored page must not claim a wait it never performed, or refs it never had.
     const key = !params.schema && !params.waitFor ? pageCacheKey(params.url, params.offset, region) : undefined;
 
+  /**
+   * A region read's free by-product: it navigated to the whole page anyway, so the whole page is
+   * stored under the unscoped key too — the description's fallback ("read the region and extract on
+   * a later full read") then costs no second navigation. `storable` is the same rule the unscoped
+   * path applies, and `client.snapshot` already vetted the destination. The region store rule
+   * (`worthStoring`) is untouched — this writes only the OTHER key.
+   */
+  function warmFullPage(page: { full: SnapshotResult }): void {
+    const fullKey = key === undefined ? undefined : pageCacheKey(params.url, params.offset, undefined);
+    if (region === undefined || fullKey === undefined || !storable(page.full)) return;
+    deps.cache.set(fullKey, page.full, config.cache.pageMs);
+  }
+
     // `fresh` skips the lookup, not the write-back. The page it fetches is strictly more current than
     // the one stored, and leaving the older entry behind would make the next plain read serve a body
     // that a call a moment ago had already superseded. One limit: a plain read already in flight has
@@ -782,6 +795,9 @@ export function readTool(deps: ReadToolDeps) {
           producedPage = page;
           meta = page.meta;
           fallbackUrl = page.fallbackUrl;
+          // Fires once per shared navigation, before any `shouldStore` verdict — a region entry this
+          // call refuses to store (a miss) still warms the full page the miss note points at.
+          warmFullPage(page);
           // The note is a fact about the value, so it travels with it: a sharer of this navigation
           // never ran this closure, and would otherwise read a degraded full page as scoped text.
           // The scoping facts ride the same way — they are claims about the entry, not the call.
@@ -817,6 +833,9 @@ export function readTool(deps: ReadToolDeps) {
     }
 
     const page = await navigate(params);
+    // The `fresh` twin of the produce-site warm — same rules, and `fresh` wants the freshest entry
+    // under both keys.
+    warmFullPage(page);
     if (key && worthStoring(page.snapshot, page)) {
       // The same companions as the `run` write site: only a hit gets stored under a region key, and the
       // replay has to be able to say it was scoped.

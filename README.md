@@ -131,7 +131,8 @@ Loads a page in the browser and returns its text.
   `maxChars` does not split the cache — it is a slice of a page already held — but `offset` does,
   because the gateway returns a window rather than a page. `region` splits it the same way: a scoped
   entry never answers a whole-page read and a whole-page entry never answers a scoped one, and a read
-  that came back unscoped under a `regionNote` is never stored. Requests carrying `waitFor` or `schema`
+  that came back unscoped under a `regionNote` is never stored under the region key — but the navigation
+  it paid for warms the unscoped entry, so the full read that note points at costs no second navigation. Requests carrying `waitFor` or `schema`
   always navigate: a stored snapshot can neither confirm a selector nor supply live refs — and a `region`
   read that also carries `waitFor` navigates every time, because the wait is a temporal effect no key can
   name. The cache is an in-process map that lives and dies with the pi session, so a `maxAgeMs` longer than
