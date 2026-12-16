@@ -520,6 +520,11 @@ test("a redirect to a file is refused at the destination, before the settle budg
   assert.equal(error.details.requested, "https://x.test/download", "and the url the caller actually sent");
   assert.match(error.message, /x\.test\/download/u, "the message names both urls — provenance stays honest");
   assert.match(error.message, /redirects to/u, "and says which one is which");
+  assert.doesNotMatch(
+    error.message,
+    /tab was closed/u,
+    "the throw rides the unwind and the close is best-effort, so the prose cannot claim it succeeded — the DELETE count above is the fact",
+  );
   assert.equal(fake.state.calls.filter((c) => c.path.includes("/snapshot")).length, 0, "no settle poll was spent on a file");
   assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 1, "one tab, opened and refused");
   assert.equal(

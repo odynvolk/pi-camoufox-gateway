@@ -369,7 +369,7 @@ export function readTool(deps: ReadToolDeps) {
         ? `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
         : via === "stored"
           ? `${requested} has a stored page at ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
-          : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — the tab was closed`,
+          : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files`,
       { details: { url, suffix, ...(requested === undefined ? {} : { requested }) } },
     );
   }
