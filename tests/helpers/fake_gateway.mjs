@@ -39,6 +39,7 @@ export function createFakeGateway(options = {}) {
     snapshotLimit: 20000,
     pageContents: new Map(), // url -> snapshot text
     regionContents: new Map(), // url -> the region text `/evaluate` answers with; never invented for an unregistered url
+    evaluateUnmatched: [], // tab.url of every `/evaluate` lookup that found no region — every honest miss, the consumer decides what it means
     resolveFailures: new Set(), // goto urls that never resolve
     failSnapshot: false,
     failOpen: false,
@@ -311,10 +312,17 @@ export function createFakeGateway(options = {}) {
         if (typeof state.evaluateError === "string") {
           return json(state.evaluateError === "" ? { ok: false, tabId } : { ok: false, error: state.evaluateError, tabId });
         }
-        if (state.evaluateMisses) return json({ ok: true, result: null });
+        if (state.evaluateMisses) {
+          state.evaluateUnmatched.push(tab.url); // a scripted miss is still a miss the consumer may want counted
+          return json({ ok: true, result: null });
+        }
         // No invention: a url nobody registered has no region, and a live `?.innerText` miss is
-        // `{ok:true, result:null}` — not an error, not a 404.
-        return json({ ok: true, result: state.regionContents.get(tab.url) ?? null });
+        // `{ok:true, result:null}` — not an error, not a 404. Every such answer records the url in
+        // `evaluateUnmatched`: a mistyped or redirected registration key is indistinguishable from a
+        // page with no region on the answer alone, so the consumer gets the evidence, not a verdict.
+        const region = state.regionContents.get(tab.url) ?? null;
+        if (region === null) state.evaluateUnmatched.push(tab.url);
+        return json({ ok: true, result: region });
       }
 
       if (method === "GET" && sub === "/links") {

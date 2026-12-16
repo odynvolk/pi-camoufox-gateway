@@ -72,6 +72,9 @@ test("an unregistered url honestly has no region: {ok:true, result:null}, never 
   const { status, body } = await evaluate(fake, "u1", tabId, TEMPLATE);
   assert.equal(status, 200, "a page with no region is an answer, not a missing route");
   assert.deepEqual(body, { ok: true, result: null });
+  // The miss is recorded, not just answered: a mistyped or redirected registration key answers
+  // exactly like a page with no region, so a hit-test has to be able to tell them apart.
+  assert.deepEqual(fake.state.evaluateUnmatched, ["https://bare.test/"], "the honest miss is recorded by url");
 });
 
 test("evaluateRoute: false is the only way to the 404 Cannot POST shape", async (t) => {

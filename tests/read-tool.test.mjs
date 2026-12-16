@@ -1453,6 +1453,9 @@ test("region 'article' returns the content region, none of the chrome, and only 
   const calls = evaluateCalls(fake);
   assert.equal(calls.length, 1, "exactly one evaluate per read, no retry");
   assert.deepEqual(calls[0].body, { userId: "u1", expression: REGION_EXPRESSION });
+  // The registration was actually consumed: an evaluate that missed the registered url — a mistyped
+  // key, or `redirectAfterOpen`-style url drift — would answer this hit on the miss path instead.
+  assert.deepEqual(fake.state.evaluateUnmatched, [], "the region lookup found the registration, it did not miss it");
   // Placement: after the settle loop — a skeleton's `<article>` is not the article.
   const paths = fake.state.calls.map((c) => c.path.split("?")[0]);
   assert.ok(
