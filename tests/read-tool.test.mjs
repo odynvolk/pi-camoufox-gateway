@@ -553,7 +553,9 @@ test("a host that names a file is still a host, and it reads", async (t) => {
   // and refusing it would refuse every page served from it.
   const { tool } = setup(t);
 
-  const out = await tool.read({ url: "https://download.zip" });
+  const url = "https://download.zip";
+  const out = await tool.read({ url }).catch((e) => e);
+  assert.equal(out.code, undefined, `${url} must not be refused: ${out.message}`);
   assert.ok(out.text.includes("Page: https://download.zip"), "the host reads, it is not refused");
 });
 
@@ -571,7 +573,8 @@ test("a last segment that is only a dotfile still classifies", async (t) => {
 test("a directory named pdf and the formats a browser renders as text all read", async (t) => {
   // The two ways the classifier must stay quiet: a last segment with no dot is a directory, and a
   // directly-served text document snapshots as readable text today — refusing it would turn a
-  // working read into a refusal.
+  // working read into a refusal. The last two are the boundary of the Unit-1 normalizations: a `.pdf`
+  // that is only a middle segment, and a near-miss suffix — both read.
   const { fake, tool } = setup(t);
 
   for (const url of [
@@ -583,8 +586,12 @@ test("a directory named pdf and the formats a browser renders as text all read",
     "https://example.test/notes.txt",
     "https://example.test/readme.md",
     "https://example.test/sitemap.xml",
+    "https://example.test/report.pdf.html",
+    "https://example.test/whitepaper.pdfx",
   ]) {
-    const out = await tool.read({ url });
+    // Guarded, so a false refusal fails by name instead of as "Cannot read properties of undefined".
+    const out = await tool.read({ url }).catch((e) => e);
+    assert.equal(out.code, undefined, `${url} must not be refused: ${out.message}`);
     assert.ok(out.text.includes(`Page: ${url}`), `${url} is read, not refused`);
   }
 
