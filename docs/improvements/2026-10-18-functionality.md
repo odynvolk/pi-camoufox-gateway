@@ -28,7 +28,9 @@ seconds, and why the age is printed on a hit nobody asked for — and 2.7 below 
 item with a successor citing it cannot be deleted and stay readable. 1.2 closed the same way when region
 scoping shipped (2026-12-13), for the same kind of reason: its text is the `evaluate` refusal the feature
 had to be reconciled with, and deleting the refusal would have left the shipped item's answer citing
-nothing. Tier 1 now has 1.1 and a closed 1.2; Tier 2 has no 2.4 and a closed 2.6.
+nothing. 2.3 closed the same way when its classify half shipped (2026-12-16): the split itself — classify
+from the url now, extract when the gateway can — is a decision the code does not record, and its unshipped
+half is filed below as 2.8. Tier 1 now has 1.1 and a closed 1.2; Tier 2 has no 2.4 and closed 2.3 and 2.6.
 
 Evidence base: a full functional profile of `src/`, plus the gateway's own recorded OpenAPI
 contract. "Reachable" below means *the gateway does this today and we simply don't call it* — a
@@ -205,7 +207,7 @@ base64 PNG in model-facing text is a context-window incident. Put screenshots in
 **Risk:** a trace contains page content *and* network traffic — everything the address guard tries to
 control, now unbounded on disk. Needs a TTL story (gateway default: `CAMOFOX_TRACES_TTL_HOURS=24`).
 
-### 2.3 Content-type awareness — PDFs first
+### 2.3 — closed: Content-type awareness — PDFs first
 
 Reading a PDF currently yields `empty_page` or `parse_error`. A research agent hits PDFs constantly,
 and the tool has no concept of "this is not a document-shaped page".
@@ -225,6 +227,30 @@ and the tool has no concept of "this is not a document-shaped page".
 
 Note the posture change: a download means a file lands on the gateway host — a different risk
 profile from returning text.
+
+**Shipped on `feat/content-type-classification` (2026-12-16)** — plan `docs/plans/2026-12-16-content-type-classification.md`,
+units U1–U4, commits `1cea68e`..`15e600c` — the classify half, and the split honoured: extract stays where
+the version caveat put it. The signal is the url and nothing else, verified rather than assumed: the recorded
+fixture has zero content-type fields in any response, so `POST /tabs/open` cannot answer "what did you fetch"
+and the only moment a free answer exists is before the tab opens. `src/tools/read.ts` →
+`function claimedSuffix(url: string): NonHtmlSuffix | undefined {` reads the **pathname alone** — a host that
+names a file (`https://download.zip`) is a host, and query and hash cannot hide a suffix — and
+`src/tools/read.ts` → `assertReadsAsPage(params.url ?? "")` refuses it beside `assertAllowed`, before the
+cache and before a tab: nothing opens, so nothing is settled-on, and `wallWorthWaitingOn` never polls a
+blank PDF snapshot on the way to a wrong error.
+
+**The vocabulary is closed and excludes everything a browser renders as text** —
+`src/config.ts` → `export const NON_HTML_SUFFIXES` in `REGION_NAMES`' one-source posture, documents, archives,
+media, images and fonts only. `csv`, `json`, `txt`, `xml`, `md` are deliberately absent: a directly-served text
+document snapshots as readable text today, and refusing one would turn a working read into a refusal — the
+lying-extension loss decision 1 accepts runs the other way for these. `svg` stayed in the classified group on
+a deliberate call: a standalone svg is a drawing, and its occasional `<text>` is not the research surface;
+the misleading `empty_page` is the worse trade. The refusal is a code, not a prose suffix on `empty_page`:
+`src/errors.ts` → `| "non_html_resource"` says what the url named, `details` carries `{ url, suffix }`, and
+`src/extension.ts` → `if (gatewayError.code === "non_html_resource") {` advises where to go instead. It is
+not in `DIAGNOSED_CODES` — a url-shaped refusal is decided before anything is sent, and a liveness probe
+could only agree the gateway is fine. No config key: an overridable suffix list is the region guard's
+closed-token problem invited back.
 
 ### 2.5 Multi-result reads — one call, several urls
 
@@ -318,6 +344,19 @@ met Google's consent wall.
 
 Filed rather than shipped quietly or dropped, which is exactly how this item came to exist at all: 2.6 was
 the unshipped half of a deleted 2.4.
+
+### 2.8 Extract what 2.3 could only name — the other half, gated on the gateway
+
+2.3 shipped the classify half; this is the extract half, filed under its name the way 2.7 is filed under
+2.6's. `camoufox_read` now says *this is a pdf* instead of *the page did not load*, but it still cannot read
+one. The gateway's answer — `POST /tabs/:tabId/fetch-current-resource` and `GET /tabs/:id/downloads`, with
+the browser-session authentication carried along — is **absent from the recorded 1.14.0 fixture**, which
+makes this the roadmap's only genuine gateway-version dependency, and
+`tests/request-contract.test.mjs`' fixture conformance is the gate that says when it has become buildable.
+
+The posture note from 2.3 travels with it: extraction means a file lands on the gateway host — a different
+risk profile from returning text, and one more reason this waited for the newer gateway rather than a
+client-side parser invented in its absence.
 
 ## Tier 3 — record it, don't build it soon
 

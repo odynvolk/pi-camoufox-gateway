@@ -1,6 +1,6 @@
 # Plan: `camoufox_read` says what a document is — content-type classification
 
-> Status: ready
+> Status: done
 
 Branch: `feat/content-type-classification`
 Date: 2026-12-16
