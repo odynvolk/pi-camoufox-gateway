@@ -118,6 +118,9 @@ export interface ExtensionDepsWithConfig extends ExtensionDeps {
  * or an unparseable tree proves a browser was there, and `gateway_unreachable` is the clearest case of
  * all: the liveness probe just asked the same thing and got nothing, and a cached one re-throws before a
  * tool runs, so a second dial here would make some of those failures pay a timeout and the rest none.
+ *
+ * `non_html_resource` is not here: it is decided from the url before anything is sent, and a classified
+ * url proves a working gateway — the same fact a diagnosis would have to report.
  */
 const DIAGNOSED_CODES: GatewayErrorCode[] = ["gateway_error", "timeout", "navigation_failed", "tab_not_found"];
 
@@ -453,6 +456,11 @@ export function formatError(error: unknown, context: ErrorContext): { text: stri
     // engine answered and found nothing, which a narrower query can move; this means we could not read
     // the answer, which it cannot.
     lines.push("Nothing on the page had the shape of a link, so this is likelier our parser than your query — repeating it is unlikely to change the answer.");
+  }
+  if (gatewayError.code === "non_html_resource") {
+    // The refusal will not move on retry and there is no gateway fault to hunt: the url names a file.
+    // The advice is the way out — this tool returns page text, so point it at a page.
+    lines.push("A browser downloads it rather than renders it, so there is no page here to read — point the call at a page that discusses the file.");
   }
   // The gateway's own state, when this failure was diagnosed. Printed after the code's advice because
   // that advice is about the code and this is about the service behind it — and before the chain, which

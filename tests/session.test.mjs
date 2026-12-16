@@ -495,6 +495,21 @@ test("parse_error says whose fault it probably is", () => {
   assert.match(formatted.text, /repeating it is unlikely to change the answer/u);
 });
 
+test("non_html_resource says the file is not a page and what to read instead", () => {
+  // The reader needs to know the refusal will not move — not to retry the url and not to hunt for a
+  // gateway problem — and needs somewhere to go: a page, since this tool only returns page text.
+  const formatted = formatError(
+    new GatewayError("non_html_resource", "https://x.test/whitepaper.pdf is a pdf, and camoufox_read reads pages, not files — nothing was opened", {
+      details: { url: "https://x.test/whitepaper.pdf", suffix: "pdf" },
+    }),
+    ERROR_CONTEXT,
+  );
+
+  assert.match(formatted.text, /^non_html_resource: /u);
+  assert.match(formatted.text, /downloads it rather than renders it/u);
+  assert.match(formatted.text, /a page that discusses the file/u);
+});
+
 /**
  * `GET /health` as a diagnosis of a failure that is already being reported.
  *
