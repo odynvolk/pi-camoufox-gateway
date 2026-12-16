@@ -1458,9 +1458,11 @@ test("region 'article' returns the content region, none of the chrome, and only 
   assert.deepEqual(fake.state.evaluateUnmatched, [], "the region lookup found the registration, it did not miss it");
   // Placement: after the settle loop — a skeleton's `<article>` is not the article.
   const paths = fake.state.calls.map((c) => c.path.split("?")[0]);
+  const lastEvaluate = paths.findLastIndex((p) => p.endsWith("/evaluate"));
+  const lastSnapshot = paths.findLastIndex((p) => p.endsWith("/snapshot"));
   assert.ok(
-    paths.map((p) => p.endsWith("/evaluate")).lastIndexOf(true) > paths.map((p) => p.endsWith("/snapshot")).lastIndexOf(true),
-    "the evaluate ran before the page had settled",
+    lastEvaluate > lastSnapshot && lastSnapshot !== -1,
+    "the evaluate ran after the page had settled",
   );
   // A region SnapshotResult, so the pagination fields speak region coordinates.
   assert.equal(out.totalChars, REGION_TEXT.length);
