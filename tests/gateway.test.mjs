@@ -1218,7 +1218,7 @@ test("an aborted caller aborts the evaluate instead of degrading", async () => {
 
 test("evaluate still propagates a tab that vanished underneath us", async (t) => {
   // The `waitFor` counterpart, pinning the docstring's "Only `aborted` (and a vanished tab) may
-  // throw": `tools/read.ts` builds its degrade list on that distinction, so a future "it's only an
+  // throw": `src/tools/read.ts` builds its degrade list on that distinction, so a future "it's only an
   // enhancement" loosening has to go red here rather than in production.
   const { client } = clientWith(t);
   const { tabId } = await openTab(t, client, "u1", "https://example.com");
