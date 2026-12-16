@@ -353,19 +353,23 @@ export function readTool(deps: ReadToolDeps) {
   }
 
   /**
-   * A url naming a file no browser renders as text is refused — from the url alone before a tab, and
-   * from the resolved destination right after one (see `run` and `navigate`). `requested` names the
-   * url the caller sent when the refused one is where a redirect landed, so the message never credits
-   * the destination to a caller who never asked for it.
+   * A url naming a file no browser renders as text is refused — from the url alone before a tab, from
+   * the resolved destination right after one, and again on a cache hit (see `run` and `navigate`).
+   * `requested` names the url the caller sent when the refused one is not what they typed, so the
+   * message never credits the destination to a caller who never asked for it. `via` says how the
+   * refused url was reached, because a refusal may only claim what its own path did: a redirect
+   * followed a tab to a destination, a cache hit opened nothing and can evidence no close.
    */
-  function assertReadsAsPage(url: string, requested?: string): void {
+  function assertReadsAsPage(url: string, requested?: string, via: "redirect" | "stored" = "redirect"): void {
     const suffix = claimedSuffix(url);
     if (suffix === undefined) return;
     throw new GatewayError(
       "non_html_resource",
       requested === undefined || requested === url
         ? `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
-        : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — the tab was closed`,
+        : via === "stored"
+          ? `${requested} has a stored page at ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
+          : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — the tab was closed`,
       { details: { url, suffix, ...(requested === undefined ? {} : { requested }) } },
     );
   }
@@ -800,7 +804,7 @@ export function readTool(deps: ReadToolDeps) {
         // against them again rather than served on the strength of an older decision. A stored value
         // is likewise not credible about its own kind — the classifier runs on it again.
         assertDestinationAllowed(stored.url);
-        assertReadsAsPage(stored.url);
+        assertReadsAsPage(stored.url, params.url, "stored");
         return outcomeFrom(stored, params, {
           // The requested url, not the stored one: this field exists to stand in when a snapshot
           // reports no destination, and the url we asked for is the one piece of location that the

@@ -559,9 +559,11 @@ test("a page that moves to a file after the tab opened is refused, and nothing i
 });
 
 test("a stored page whose destination names a file is refused on the cache hit", async (t) => {
-  // A cached value is not credible about its own provenance — the same rule that re-runs the address
-  // guard on a hit re-runs the classifier on it. Direct `cache.set` is this suite's existing idiom for
-  // an entry the read paths themselves could no longer produce.
+  // A stored value is not credible about its own kind — the guard that re-runs the address policy on
+  // a hit re-runs the classifier too, the same defensive posture and for the same reason. Direct
+  // `cache.set` is this suite's idiom for placing an entry by hand; since `navigate` classifies the
+  // settle snapshot no read path produces such an entry any more, which is what makes the re-check
+  // defensive rather than load-bearing.
   const { fake, tool, cache } = setup(t);
   cache.set(
     "read:https://x.test/download:0:full",
@@ -574,6 +576,16 @@ test("a stored page whose destination names a file is refused on the cache hit",
   assert.equal(error.code, "non_html_resource", "the stored destination classifies on the strength of nothing but itself");
   assert.equal(error.details.url, "https://x.test/report.pdf");
   assert.equal(error.details.suffix, "pdf");
+  assert.equal(
+    error.details.requested,
+    "https://x.test/download",
+    "the refusal carries the url the caller sent, the provenance the redirect throw already carried",
+  );
+  assert.match(error.message, /x\.test\/download/u, "the message names the caller's url, not only the stored one");
+  assert.match(error.message, /has a stored page at/u, "and says where the refused destination came from");
+  assert.doesNotMatch(error.message, /redirects to/u, "a cache peek has no tab, so it cannot claim a redirect");
+  assert.doesNotMatch(error.message, /the tab/u, "and claims nothing a tab did");
+  assert.match(error.message, /nothing was opened/u, "the honest cost of this refusal");
   assert.equal(opens(fake), 0, "a refused cache hit never falls through to a navigation");
 });
 
