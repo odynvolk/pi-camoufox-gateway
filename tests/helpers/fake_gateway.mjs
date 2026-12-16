@@ -306,7 +306,9 @@ export function createFakeGateway(options = {}) {
       // registered url, and U3 pins the call body in the call log instead.
       if (state.evaluateRoute && method === "POST" && sub === "/evaluate") {
         if (state.evaluateHangsForMs) await sleep(state.evaluateHangsForMs);
-        if (state.evaluateError !== null) {
+        // Only a string scripts a refusal: `undefined`/`null` mean nothing was scripted — a helper
+        // building options conditionally produces `evaluateError: undefined`, which is not a refusal.
+        if (typeof state.evaluateError === "string") {
           return json(state.evaluateError === "" ? { ok: false, tabId } : { ok: false, error: state.evaluateError, tabId });
         }
         if (state.evaluateMisses) return json({ ok: true, result: null });

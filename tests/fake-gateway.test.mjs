@@ -119,6 +119,21 @@ test("evaluateError of the empty string answers the bare refusal the recorded co
   assert.deepEqual(body, { ok: false, tabId });
 });
 
+test("an explicit evaluateError of undefined is not a scripted refusal", async (t) => {
+  // A helper building options conditionally produces `evaluateError: undefined`, and `undefined`
+  // next to `null` once meant every tab on that fake got the bare refusal. `undefined` and `null`
+  // both mean "nothing scripted"; only a string scripts an answer.
+  const fake = createFakeGateway({
+    regionContents: new Map([["https://article.test/post", ARTICLE]]),
+    evaluateError: undefined,
+  });
+  const tabId = await openTab(fake, "u1", "https://article.test/post");
+
+  const { status, body } = await evaluate(fake, "u1", tabId, TEMPLATE);
+  assert.equal(status, 200);
+  assert.deepEqual(body, { ok: true, result: ARTICLE }, "the registered region answers, not a refusal");
+});
+
 test("evaluateHangsForMs holds the request before answering", async (t) => {
   const fake = createFakeGateway({
     regionContents: new Map([["https://article.test/post", ARTICLE]]),
