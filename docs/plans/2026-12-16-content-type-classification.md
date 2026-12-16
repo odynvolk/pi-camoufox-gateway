@@ -6,6 +6,9 @@ Branch: `feat/content-type-classification`
 Date: 2026-12-16
 Baseline: `1beebc7` (530 tests passing, `tsc --noEmit` clean)
 Upstream item: `docs/improvements/2026-10-18-functionality.md` → `### 2.3 Content-type awareness — PDFs first`, **classify half only**
+Review: **strict** — `docs/plans/reviews/2026-12-16-content-type-classification-strict-review.md` (F1–F3, all fixed)
+and `docs/plans/reviews/2026-12-16-content-type-classification-ocr-fixes-review.md` (H1, M1–M2, L1–L3 — the latter
+round also folded in 7 OpenCodeReview findings).
 
 ## Problem summary
 

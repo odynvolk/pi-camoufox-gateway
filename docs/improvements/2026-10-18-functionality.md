@@ -229,24 +229,37 @@ Note the posture change: a download means a file lands on the gateway host — a
 profile from returning text.
 
 **Shipped on `feat/content-type-classification` (2026-12-16)** — plan `docs/plans/2026-12-16-content-type-classification.md`,
-units U1–U4, commits `1cea68e`..`15e600c` — the classify half, and the split honoured: extract stays where
+units U1–U4 plus two review rounds (`docs/plans/reviews/2026-12-16-content-type-classification-strict-review.md`,
+`docs/plans/reviews/2026-12-16-content-type-classification-ocr-fixes-review.md`), commits `1cea68e`..`acaec93` —
+the classify half, and the split honoured: extract stays where
 the version caveat put it. The signal is the url and nothing else, verified rather than assumed: the recorded
 fixture has zero content-type fields in any response, so `POST /tabs/open` cannot answer "what did you fetch"
 and the only moment a free answer exists is before the tab opens. `src/tools/read.ts` →
 `function claimedSuffix(url: string): NonHtmlSuffix | undefined {` reads the **pathname alone** — a host that
-names a file (`https://download.zip`) is a host, and query and hash cannot hide a suffix — and
+names a file (`https://download.zip`) is a host, and query and hash cannot hide a suffix; an encoded dot, a
+trailing slash and a path parameter do not hide one either — and
 `src/tools/read.ts` → `assertReadsAsPage(params.url ?? "")` refuses it beside `assertAllowed`, before the
 cache and before a tab: nothing opens, so nothing is settled-on, and `wallWorthWaitingOn` never polls a
 blank PDF snapshot on the way to a wrong error.
 
+**A wrapper that redirects into a file is refused at the destination, twice.** `assertReadsAsPage(tab.url, params.url)`
+runs on the resolved destination `openTab` reports — before `waitFor` and before the settle budget — and
+`if (snapshot.url) assertReadsAsPage(snapshot.url, params.url)` runs beside the wall check, at the same moment
+the host policy re-checks the destination; that second one is what keeps a tab that *moves* after opening from
+caching a suffix-bearing entry, so no write site can store what a read could never return. The three refusals
+say three different true things — the caller's own url is refused unopened, a redirect names both urls, and a
+stored destination says *has a stored page at* — and a destination the caller never sent always travels in
+`details.requested`, the same provenance posture `assertDestinationAllowed` applies one line above it.
+
 **The vocabulary is closed and excludes everything a browser renders as text** —
 `src/config.ts` → `export const NON_HTML_SUFFIXES` in `REGION_NAMES`' one-source posture, documents, archives,
-media, images and fonts only. `csv`, `json`, `txt`, `xml`, `md` are deliberately absent: a directly-served text
+media, images, fonts and executables only. `csv`, `json`, `txt`, `xml`, `md` are deliberately absent: a directly-served text
 document snapshots as readable text today, and refusing one would turn a working read into a refusal — the
 lying-extension loss decision 1 accepts runs the other way for these. `svg` stayed in the classified group on
 a deliberate call: a standalone svg is a drawing, and its occasional `<text>` is not the research surface;
 the misleading `empty_page` is the worse trade. The refusal is a code, not a prose suffix on `empty_page`:
-`src/errors.ts` → `| "non_html_resource"` says what the url named, `details` carries `{ url, suffix }`, and
+`src/errors.ts` → `| "non_html_resource"` says what the url named, `details` carries `{ url, suffix }` — plus
+`requested` whenever the refused url is a destination the caller never sent — and
 `src/extension.ts` → `if (gatewayError.code === "non_html_resource") {` advises where to go instead. It is
 not in `DIAGNOSED_CODES` — a url-shaped refusal is decided before anything is sent, and a liveness probe
 could only agree the gateway is fine. No config key: an overridable suffix list is the region guard's
