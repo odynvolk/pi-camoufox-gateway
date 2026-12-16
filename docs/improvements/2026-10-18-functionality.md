@@ -228,7 +228,7 @@ and the tool has no concept of "this is not a document-shaped page".
 Note the posture change: a download means a file lands on the gateway host — a different risk
 profile from returning text.
 
-**Shipped on `feat/content-type-classification` (2026-12-16)** — plan `docs/plans/2026-12-16-content-type-classification.md`,
+**Shipped on `feat/content-type-classification` (2026-12-16)** — plan `docs/plans/archive/2026-12-16-content-type-classification.md`,
 units U1–U4 plus two review rounds (`docs/plans/reviews/2026-12-16-content-type-classification-strict-review.md`,
 `docs/plans/reviews/2026-12-16-content-type-classification-ocr-fixes-review.md`), commits `1cea68e`..`acaec93` —
 the classify half, and the split honoured: extract stays where
