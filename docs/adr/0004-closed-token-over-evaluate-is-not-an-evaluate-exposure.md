@@ -26,15 +26,17 @@ would stop them being.
 
 **Raw `evaluate` stays refused to the model, and the client keeps a method that takes any expression.**
 The transport cannot constrain itself: `src/gateway.ts` → `async evaluate(params: {` posts
-`{ userId, expression }` verbatim, and no validation it could run on that payload distinguishes the repo's
+`{ userId, expression }` verbatim — bar the blank-expression refusal, which holds the "only the constant
+is ever executed" boundary without opining on the language — and no validation it could run on that
+payload distinguishes the repo's
 template from a caller-composed one — there is no opinion about JavaScript a transport can hold without
 becoming a second parser of a language this repo does not own. Constraining the parameter's *type* would be
 more prose, the exact mistake the `search.ts` guard was written to survive.
 
 What holds is two things at the tool boundary, not one:
 
-- **The runtime closed-token guard.** `src/tools/read.ts` → `export const REGION_NAMES = ["article"] as
-  const;` is tested on every call; unknown, differently-cased and padded variants are refusals
+- **The runtime closed-token guard.** `src/config.ts` → `export const REGION_NAMES = ["article"] as
+  const;` (the vocabulary in `ENGINE_NAMES`' posture) is tested on every call; unknown, differently-cased and padded variants are refusals
   (`unsupported`, naming the argument), not normalisations, and nothing is fetched before they land. The
   token resolves to exactly one repo-owned expression — `src/tools/read.ts` → `export const REGION_EXPRESSION`
   — which no caller contributes a character to.

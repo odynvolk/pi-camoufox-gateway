@@ -7,8 +7,8 @@
  * rendered site answers with its skeleton, and the old code snapshotted that and called it the page.
  */
 
-import type { CamoufoxConfig } from "../config.ts";
-import { isRecord } from "../config.ts";
+import type { CamoufoxConfig, RegionName } from "../config.ts";
+import { isRecord, REGION_NAMES } from "../config.ts";
 import type { Cache } from "../cache.ts";
 import { describeArgument, GatewayError } from "../errors.ts";
 import type { GatewayClient, SnapshotResult } from "../gateway.ts";
@@ -24,10 +24,6 @@ export interface ReadToolDeps {
   cache: Cache<unknown>;
   userId: string;
 }
-
-/** The closed region vocabulary. v1 has exactly one token; anything else is refused at the guard. */
-export const REGION_NAMES = ["article"] as const;
-export type RegionName = (typeof REGION_NAMES)[number];
 
 /**
  * How large the region text may be to count as scopeable, as a multiple of `read.maxCharsCeiling`:

@@ -5,7 +5,7 @@
  * tool *does* lives here.
  */
 
-import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig } from "./config.ts";
+import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig, type RegionName } from "./config.ts";
 import { type Cache } from "./cache.ts";
 import { GatewayError, type GatewayErrorCode } from "./errors.ts";
 import { enginesFromConfig, type TriedStep } from "./engines/chain.ts";
@@ -74,7 +74,7 @@ export interface ReadToolArgs {
   waitFor?: string;
   schema?: Record<string, unknown>;
   /** Closed token: return the DOM content region instead of the whole page. v1: only "article". */
-  region?: "article";
+  region?: RegionName;
   /** Bypass the page cache. */
   fresh?: boolean;
   /** Accept a cached page younger than this, in whole ms — `0` therefore always navigates. Refused alongside `fresh`, which is strictly stronger. */

@@ -114,7 +114,7 @@ expression template, **or** ask upstream for first-class region scoping.
 **Shipped on `feat/read-region-scoping` (2026-12-13)** — plan `docs/plans/archive/2026-12-13-region-scoped-read.md`,
 units U1–U4, commits `f39cf62`..`f9c7374` — with the second fork taken: route B, a fixed internal expression
 template over `POST /tabs/{tabId}/evaluate`. The warning above is honoured by construction rather than by
-validation: `region` is a closed token held at runtime (`src/tools/read.ts` → `export const REGION_NAMES`),
+validation: `region` is a closed token held at runtime (`src/config.ts` → `export const REGION_NAMES`),
 not by the schema literal, and the expression behind it is one repo-owned constant
 (`src/tools/read.ts` → `export const REGION_EXPRESSION`: `article` → `[role=main]` → `main`, first non-empty
 match in document order, whitespace-only a miss) that no caller contributes a character to — and

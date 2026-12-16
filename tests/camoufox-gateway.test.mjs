@@ -16,8 +16,7 @@ import { join } from "node:path";
 import { Check } from "typebox/value";
 
 import registerExtension from "../src/camoufox-gateway.ts";
-import { DEFAULT_CONFIG, ENGINE_NAMES, MAX_SEARCH_RESULTS } from "../src/config.ts";
-import { REGION_NAMES } from "../src/tools/read.ts";
+import { DEFAULT_CONFIG, ENGINE_NAMES, MAX_SEARCH_RESULTS, REGION_NAMES } from "../src/config.ts";
 import { describeAge, READ_DESCRIPTION, SEARCH_DESCRIPTION } from "../src/extension.ts";
 import { withFakeGateway, opens, openCalls } from "./helpers/fake_gateway.mjs";
 import { enginePage, engineResultsUrl, RECORDED_SERP } from "./helpers/engine_page.mjs";
@@ -587,14 +586,13 @@ test("the region parameter names the schema refusal the guard holds it to", () =
   assert.match(region.description, /drop one/iu, `"${region.description}" states the refusal without the way out`);
 });
 
-test("the region literal offers the imported vocabulary, not a hand-copied token", () => {
+test("the region enum offers the imported vocabulary, not a hand-copied token", () => {
   // `engine`'s posture against `ENGINE_NAMES`, for the same reason: the pin is against the source of
   // truth the runtime guard holds, so a token added to `REGION_NAMES` moves the pin instead of
-  // rotting it, and a literal that drifted from the guard goes red here rather than in production.
+  // rotting it, and a schema that drifted from the guard goes red here rather than in production.
   const region = registered().byName.camoufox_read.parameters.properties.region;
 
-  assert.equal(region.type, "string", "Type.Literal renders as a string const");
-  assert.deepEqual([...REGION_NAMES], [region.const], "the literal offers exactly the tokens the closed-token guard accepts");
+  assert.deepEqual([...REGION_NAMES], region.enum, "the enum offers exactly the tokens the closed-token guard accepts");
   assert.match(region.description, /unsupported/u, "and says how a token outside them is coded");
 });
 

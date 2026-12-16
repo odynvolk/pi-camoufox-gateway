@@ -19,6 +19,14 @@ export const ENGINE_NAMES = ["google", "duckduckgo"] as const;
 
 export type EngineName = (typeof ENGINE_NAMES)[number];
 
+/**
+ * The closed region vocabulary, in `ENGINE_NAMES`' posture: one source for the union type, the
+ * model-facing schema, and the runtime guard that refuses anything else. v1 has exactly one token.
+ */
+export const REGION_NAMES = ["article"] as const;
+
+export type RegionName = (typeof REGION_NAMES)[number];
+
 export interface EngineConfig {
   name: EngineName;
   enabled: boolean;
