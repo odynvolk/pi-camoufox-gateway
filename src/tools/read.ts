@@ -325,11 +325,13 @@ export function readTool(deps: ReadToolDeps) {
   }
 
   /**
-   * The suffix a url claims, or `undefined`. Query and hash come off first — neither hides a suffix —
-   * and a segment with no dot (`/pdf` as a directory) never matches, while a bare `.pdf` still does.
+   * The suffix a url claims, or `undefined`. The pathname alone — query, hash and host are stripped by
+   * the parser, so neither hides a suffix and no host is mistaken for one. A segment with no dot
+   * (`/pdf` as a directory) never matches, while a bare `.pdf` still does. `new URL` is safe here
+   * because `assertAllowed` has already parsed this url successfully.
    */
   function claimedSuffix(url: string): NonHtmlSuffix | undefined {
-    const path = url.split(/[?#]/u)[0] ?? "";
+    const path = new URL(url).pathname;
     const segment = path.slice(path.lastIndexOf("/") + 1);
     const dot = segment.lastIndexOf(".");
     if (dot < 0) return undefined;

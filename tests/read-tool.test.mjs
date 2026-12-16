@@ -477,6 +477,26 @@ test("case and a query or hash do not hide the suffix", async (t) => {
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
 });
 
+test("a host that names a file is still a host, and it reads", async (t) => {
+  // The suffix is a claim about the url's path and nothing else — `https://download.zip` is a host,
+  // and refusing it would refuse every page served from it.
+  const { tool } = setup(t);
+
+  const out = await tool.read({ url: "https://download.zip" });
+  assert.ok(out.text.includes("Page: https://download.zip"), "the host reads, it is not refused");
+});
+
+test("a last segment that is only a dotfile still classifies", async (t) => {
+  // The dot rule is lastIndexOf, so a bare `.pdf` has `pdf` after its dot — the segment rule holds
+  // for a hidden file the same way it does for `whitepaper.pdf`.
+  const { fake, tool } = setup(t);
+
+  const error = await tool.read({ url: "https://example.test/.pdf" }).catch((e) => e);
+  assert.equal(error.code, "non_html_resource", "a bare .pdf names a file too");
+  assert.equal(error.details?.suffix, "pdf");
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
+});
+
 test("a directory named pdf and the formats a browser renders as text all read", async (t) => {
   // The two ways the classifier must stay quiet: a last segment with no dot is a directory, and a
   // directly-served text document snapshots as readable text today — refusing it would turn a
