@@ -650,6 +650,16 @@ export class GatewayClient {
     timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<EvaluateOutcome> {
+    // Boundary discipline: the only text ever expected here is the repo-owned pinned constant
+    // (ADR-0004), and a transport that POSTs `""` is one where "only the constant is ever executed"
+    // has degraded into "whatever a caller passes". `internal_error` is errors.ts's code for an
+    // invariant we hold — refuse it, never send it.
+    if (params.expression.trim() === "") {
+      throw new GatewayError(
+        "internal_error",
+        "evaluate was handed a blank expression — the repo-owned REGION_EXPRESSION constant is the only text expected here",
+      );
+    }
     // Ours wins when we cannot wait that long, as in `waitFor`; a hand-built client cannot raise it.
     const timeoutMs = params.timeoutMs === undefined ? undefined : Math.min(params.timeoutMs, this.timeoutMs);
     try {

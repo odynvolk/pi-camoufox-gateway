@@ -1095,6 +1095,26 @@ test("evaluate posts userId and expression to the evaluate endpoint and reports 
   assert.deepEqual(evaluate.last.body, { userId: "u1", expression: REGION_EXPRESSION });
 });
 
+test("evaluate refuses a blank expression before anything is sent", async (t) => {
+  // ADR-0004's boundary discipline: this transport exists to POST the repo-owned pinned constant,
+  // and one that accepts `""` is one where "only the constant is ever executed" has degraded into
+  // "whatever a caller passes". `internal_error` is `errors.ts`'s code for an invariant we hold.
+  const { fake, client } = clientWith(t);
+  const { tabId } = await openTab(t, client, "u1", "https://example.com");
+
+  for (const expression of ["", "   \n\t "]) {
+    const error = await client.evaluate({ userId: "u1", tabId, expression }).catch((e) => e);
+    expectError(error, "internal_error");
+    assert.match(error.message, /expression/iu, "the refusal names what it refused");
+  }
+
+  assert.equal(
+    fake.state.calls.filter((c) => c.path.endsWith("/evaluate")).length,
+    0,
+    "a blank expression was never sent to the gateway",
+  );
+});
+
 test("a hung evaluate costs one deadline, not two", async () => {
   // B.11: a POST without an explicit `retry` inherits the default budget, and a timeout is retryable,
   // so a hung gateway would charge this optional call two full `timeoutMs` figures. The `waitFor`
