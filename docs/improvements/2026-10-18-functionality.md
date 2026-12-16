@@ -115,9 +115,10 @@ expression template, **or** ask upstream for first-class region scoping.
 units U1–U4, commits `f39cf62`..`f9c7374` — with the second fork taken: route B, a fixed internal expression
 template over `POST /tabs/{tabId}/evaluate`. The warning above is honoured by construction rather than by
 validation: `region` is a closed token held at runtime (`src/config.ts` → `export const REGION_NAMES`),
-not by the schema literal, and the expression behind it is one repo-owned constant
-(`src/tools/read.ts` → `export const REGION_EXPRESSION`: `article` → `[role=main]` → `main`, first non-empty
-match in document order, whitespace-only a miss) that no caller contributes a character to — and
+and the schema is `Type.Enum` over that same list rather than a separate literal, and the expression
+behind it is one repo-owned constant
+(`src/tools/read.ts` → `export const REGION_EXPRESSION`: `article` → `[role=main]` → `main`, the largest
+non-empty match within each group, whitespace-only a miss) that no caller contributes a character to — and
 `tests/read-tool.test.mjs` → `region 'article' returns the content region, none of the chrome, and only the pinned template`
 records the call to prove it. `region` + `schema` is refused before anything is fetched,
 code `unsupported`, naming both and the way out: refs come from the whole page, so a scoped read cannot
