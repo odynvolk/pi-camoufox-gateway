@@ -9,6 +9,7 @@ import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { createCache } from "../src/cache.ts";
 import { readTool, REGION_EXPRESSION, REGION_MAX_TEXT_FACTOR } from "../src/tools/read.ts";
+import { NON_HTML_SUFFIXES } from "../src/config.ts";
 import { createExtension } from "../src/extension.ts";
 import { STABLE_ROUNDS } from "../src/settle.ts";
 import { assertHostAllowed, urlPolicyFromConfig } from "../src/net-policy.ts";
@@ -426,6 +427,221 @@ test("refuses non-http schemes before touching the gateway", async (t) => {
 
   assert.equal(error.code, "blocked_url");
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
+});
+
+test("classifies a pdf url before the gateway is touched", async (t) => {
+  const { fake, tool } = setup(t);
+
+  const error = await tool.read({ url: "https://example.test/whitepaper.pdf" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource");
+  assert.ok(error instanceof Error, "a refusal, not a result wearing an error's clothes");
+  assert.match(error.message, /whitepaper\.pdf/u, "the message names the url that was refused");
+  assert.match(error.message, /pdf/u, "and the suffix it matched on");
+  assert.match(error.message, /reads pages/u, "and says what this tool does instead");
+  assert.equal(error.retryable, false, "a url does not become a page by asking again");
+  assert.deepEqual(error.details, { url: "https://example.test/whitepaper.pdf", suffix: "pdf" });
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "classified from the url alone, no tab and no settle burn");
+});
+
+test("every suffix in the vocabulary classifies, the whole vocabulary", async (t) => {
+  // The list is closed and model-invisible, so the pin is the list itself: a suffix added to
+  // `NON_HTML_SUFFIXES` must classify here, and the loop says which one was matched, not just that
+  // something was.
+  const { fake, tool } = setup(t);
+
+  for (const suffix of NON_HTML_SUFFIXES) {
+    const url = `https://example.test/resource.${suffix}`;
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} names a file a browser downloads`);
+    assert.equal(error.details?.suffix, suffix, "the refusal names the suffix it matched");
+  }
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "none of them opened a tab");
+});
+
+test("case and a query or hash do not hide the suffix", async (t) => {
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/Whitepaper.PDF",
+    "https://example.test/whitepaper.pdf?v=2",
+    "https://example.test/whitepaper.pdf#page=3",
+    "https://example.test/whitepaper.PDF?x=1#p",
+  ]) {
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} still names a pdf`);
+    assert.equal(error.details?.suffix, "pdf");
+  }
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
+});
+
+test("a trailing slash, an encoded dot and a path parameter do not hide the suffix", async (t) => {
+  // Three shapes that read as no-suffix to a naive last-segment rule: a trailing slash leaves an
+  // empty segment, `URL` does not percent-decode pathnames (the `%2e` decoding `net-policy.ts` notes
+  // is host-only), and a path parameter makes the suffix read as `pdf;v=2`. The classifier decodes
+  // once — what the server sees — and cuts the parameter before the dot rule.
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/whitepaper.pdf/",
+    "https://example.test/whitepaper%2Epdf",
+    "https://example.test/whitepaper.pdf;v=2",
+  ]) {
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} still names a pdf`);
+    assert.equal(error.details?.suffix, "pdf", `${url} matched on the decoded suffix`);
+  }
+
+  // A malformed escape makes `decodeURIComponent` throw. The raw segment is matched instead — the
+  // check may be confused, but it may never be skipped.
+  const malformed = await tool.read({ url: "https://example.test/whitepaper%.pdf" }).catch((e) => e);
+  assert.equal(malformed.code, "non_html_resource", "a malformed escape does not skip the check");
+  assert.equal(malformed.details?.suffix, "pdf");
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "and none of them opened a tab");
+});
+
+test("a redirect to a file is refused at the destination, before the settle budget is spent", async (t) => {
+  // The expensive miss the request-url check cannot see: a wrapper that lands on `report.pdf`. The
+  // resolved destination is in hand from `openTab` — checking it there is what keeps this from paying
+  // the whole settle poll before the wrong `empty_page`. Mirrors the settle assertion of the wall test.
+  const { fake, tool } = setup(t, {
+    redirects: new Map([["https://x.test/download", "https://x.test/report.pdf"]]),
+    config: { read: { settlePollMs: 10 } },
+  });
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the destination classifies even though the request url did not");
+  assert.equal(error.details.url, "https://x.test/report.pdf", "details name the destination that was classified");
+  assert.equal(error.details.suffix, "pdf");
+  assert.equal(error.details.requested, "https://x.test/download", "and the url the caller actually sent");
+  assert.match(error.message, /x\.test\/download/u, "the message names both urls — provenance stays honest");
+  assert.match(error.message, /redirects to/u, "and says which one is which");
+  assert.doesNotMatch(
+    error.message,
+    /tab was closed/u,
+    "the throw rides the unwind and the close is best-effort, so the prose cannot claim it succeeded — the DELETE count above is the fact",
+  );
+  assert.equal(fake.state.calls.filter((c) => c.path.includes("/snapshot")).length, 0, "no settle poll was spent on a file");
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 1, "one tab, opened and refused");
+  assert.equal(
+    fake.state.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/tabs/")).length,
+    1,
+    "and the tab was closed — the throw rides the finally",
+  );
+});
+
+test("a page that moves to a file after the tab opened is refused, and nothing is stored", async (t) => {
+  // The `redirectAfterOpen` race the host guard's own test mirrors: `openTab` hands back the url we
+  // asked for and only `/snapshot` reports the move, so the classifier beside the wall check is the
+  // only one that ever sees this destination. The page is the thick default on purpose — it passes
+  // `storable`, so nothing but that assertion can keep a suffix-bearing entry out of the cache.
+  const { fake, tool } = setup(t, {
+    redirectAfterOpen: new Map([["https://x.test/download", "https://x.test/report.pdf"]]),
+  });
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the destination classifies even though the open did not");
+  assert.deepEqual(
+    error.details,
+    { url: "https://x.test/report.pdf", suffix: "pdf", requested: "https://x.test/download" },
+    "details name the destination, the suffix and the url the caller sent",
+  );
+  assert.equal(
+    fake.state.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/tabs/")).length,
+    1,
+    "and the tab was closed — the DELETE count is the fact, not the prose",
+  );
+
+  // Nothing was cached: the second read pays for the gateway again instead of replaying the first.
+  const second = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+  assert.equal(second.code, "non_html_resource", "the second read is refused the same way");
+  assert.equal(opens(fake), 2, "the second read hit the gateway again — the first write site never ran");
+});
+
+test("a stored page whose destination names a file is refused on the cache hit", async (t) => {
+  // A stored value is not credible about its own kind — the guard that re-runs the address policy on
+  // a hit re-runs the classifier too, the same defensive posture and for the same reason. Direct
+  // `cache.set` is this suite's idiom for placing an entry by hand; since `navigate` classifies the
+  // settle snapshot no read path produces such an entry any more, which is what makes the re-check
+  // defensive rather than load-bearing.
+  const { fake, tool, cache } = setup(t);
+  cache.set(
+    "read:https://x.test/download:0:full",
+    { url: "https://x.test/report.pdf", text: "a stored file", refsCount: 0, truncated: false, totalChars: 10, hasMore: false, nextOffset: 10 },
+    10 * 60 * 1000,
+  );
+
+  const error = await tool.read({ url: "https://x.test/download" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource", "the stored destination classifies on the strength of nothing but itself");
+  assert.equal(error.details.url, "https://x.test/report.pdf");
+  assert.equal(error.details.suffix, "pdf");
+  assert.equal(
+    error.details.requested,
+    "https://x.test/download",
+    "the refusal carries the url the caller sent, the provenance the redirect throw already carried",
+  );
+  assert.match(error.message, /x\.test\/download/u, "the message names the caller's url, not only the stored one");
+  assert.match(error.message, /has a stored page at/u, "and says where the refused destination came from");
+  assert.doesNotMatch(error.message, /redirects to/u, "a cache peek has no tab, so it cannot claim a redirect");
+  assert.doesNotMatch(error.message, /the tab/u, "and claims nothing a tab did");
+  assert.match(error.message, /nothing was opened/u, "the honest cost of this refusal");
+  assert.equal(opens(fake), 0, "a refused cache hit never falls through to a navigation");
+});
+
+test("a host that names a file is still a host, and it reads", async (t) => {
+  // The suffix is a claim about the url's path and nothing else — `https://download.zip` is a host,
+  // and refusing it would refuse every page served from it.
+  const { tool } = setup(t);
+
+  const url = "https://download.zip";
+  const out = await tool.read({ url }).catch((e) => e);
+  assert.equal(out.code, undefined, `${url} must not be refused: ${out.message}`);
+  assert.ok(out.text.includes("Page: https://download.zip"), "the host reads, it is not refused");
+});
+
+test("a last segment that is only a dotfile still classifies", async (t) => {
+  // The dot rule is lastIndexOf, so a bare `.pdf` has `pdf` after its dot — the segment rule holds
+  // for a hidden file the same way it does for `whitepaper.pdf`.
+  const { fake, tool } = setup(t);
+
+  const error = await tool.read({ url: "https://example.test/.pdf" }).catch((e) => e);
+  assert.equal(error.code, "non_html_resource", "a bare .pdf names a file too");
+  assert.equal(error.details?.suffix, "pdf");
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
+});
+
+test("a directory named pdf and the formats a browser renders as text all read", async (t) => {
+  // The two ways the classifier must stay quiet: a last segment with no dot is a directory, and a
+  // directly-served text document snapshots as readable text today — refusing it would turn a
+  // working read into a refusal. The last two are the boundary of the Unit-1 normalizations: a `.pdf`
+  // that is only a middle segment, and a near-miss suffix — both read.
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/pdf",
+    "https://docs.example.test/pdf/report",
+    "https://example.test/whitepaper.pdf.txt",
+    "https://example.test/data.csv",
+    "https://example.test/feed.json",
+    "https://example.test/notes.txt",
+    "https://example.test/readme.md",
+    "https://example.test/sitemap.xml",
+    "https://example.test/report.pdf.html",
+    "https://example.test/whitepaper.pdfx",
+  ]) {
+    // Guarded, so a false refusal fails by name instead of as "Cannot read properties of undefined".
+    const out = await tool.read({ url }).catch((e) => e);
+    assert.equal(out.code, undefined, `${url} must not be refused: ${out.message}`);
+    assert.ok(out.text.includes(`Page: ${url}`), `${url} is read, not refused`);
+  }
+
+  assert.ok(fake.state.calls.some((c) => c.path === "/tabs/open"), "and these really went to the gateway");
 });
 
 test("blockedHosts is enforced client-side because the gateway has no policy", async (t) => {

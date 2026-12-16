@@ -7,8 +7,8 @@
  * rendered site answers with its skeleton, and the old code snapshotted that and called it the page.
  */
 
-import type { CamoufoxConfig, RegionName } from "../config.ts";
-import { isRecord, REGION_NAMES } from "../config.ts";
+import type { CamoufoxConfig, NonHtmlSuffix, RegionName } from "../config.ts";
+import { isRecord, NON_HTML_SUFFIXES, REGION_NAMES } from "../config.ts";
 import type { Cache } from "../cache.ts";
 import { describeArgument, GatewayError } from "../errors.ts";
 import type { GatewayClient, SnapshotResult } from "../gateway.ts";
@@ -324,6 +324,56 @@ export function readTool(deps: ReadToolDeps) {
     assertTabUrlAllowed(url, urlPolicyFromConfig(config));
   }
 
+  /**
+   * The suffix a url claims, or `undefined` — best-effort on the obvious path shapes. The parser
+   * strips query and hash, so neither hides a suffix; trailing slashes are stripped, the raw segment
+   * is percent-decoded once (what a server sees — `URL` itself does not decode pathnames; the
+   * decoding `net-policy.ts` notes is host-only), and a path parameter is cut at its `;` before the
+   * dot rule. A malformed escape keeps the raw segment — the check may be confused, never skipped.
+   * A segment with no dot (`/pdf` as a directory) never matches, a bare `.pdf` still does, and no
+   * host is mistaken for one. A last segment that lies about its kind is refused in the conservative
+   * direction: this can only ever produce a refusal, never a wrong `empty_page`. `new URL` is safe
+   * here because `assertAllowed` has already parsed this url successfully.
+   */
+  function claimedSuffix(url: string): NonHtmlSuffix | undefined {
+    const path = new URL(url).pathname.replace(/\/+$/u, "");
+    const raw = path.slice(path.lastIndexOf("/") + 1);
+    let segment = raw;
+    try {
+      segment = decodeURIComponent(raw);
+    } catch {
+      // Malformed escape sequence: match the raw segment, as a server receiving it literally would.
+    }
+    const parameter = segment.indexOf(";");
+    if (parameter >= 0) segment = segment.slice(0, parameter);
+    const dot = segment.lastIndexOf(".");
+    if (dot < 0) return undefined;
+    const suffix = segment.slice(dot + 1).toLowerCase();
+    return (NON_HTML_SUFFIXES as readonly string[]).includes(suffix) ? (suffix as NonHtmlSuffix) : undefined;
+  }
+
+  /**
+   * A url naming a file no browser renders as text is refused — from the url alone before a tab, from
+   * the resolved destination right after one, and again on a cache hit (see `run` and `navigate`).
+   * `requested` names the url the caller sent when the refused one is not what they typed, so the
+   * message never credits the destination to a caller who never asked for it. `via` says how the
+   * refused url was reached, because a refusal may only claim what its own path did: a redirect
+   * followed a tab to a destination, a cache hit opened nothing and can evidence no close.
+   */
+  function assertReadsAsPage(url: string, requested?: string, via: "redirect" | "stored" = "redirect"): void {
+    const suffix = claimedSuffix(url);
+    if (suffix === undefined) return;
+    throw new GatewayError(
+      "non_html_resource",
+      requested === undefined || requested === url
+        ? `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
+        : via === "stored"
+          ? `${requested} has a stored page at ${url}, which is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`
+          : `${requested} redirects to ${url}, which is a ${suffix}, and camoufox_read reads pages, not files`,
+      { details: { url, suffix, ...(requested === undefined ? {} : { requested }) } },
+    );
+  }
+
   /** The check `GatewayClient.snapshot` applies to a reported destination, applied again on a cache hit. */
   function assertDestinationAllowed(url: string): void {
     assertTabUrlAllowed(url, urlPolicyFromConfig(config), "destination");
@@ -543,6 +593,12 @@ export function readTool(deps: ReadToolDeps) {
     const tab = await client.openTab({ userId, url: params.url, signal: params.signal });
     let waitNote: string | undefined;
     try {
+      // The earliest honest moment: a wrapper url says nothing about what it redirects to, and the
+      // resolved destination is in hand before the selector wait, the settle poll and the wall check —
+      // none of which a file deserves to pay for. Throwing inside the `try` keeps the `finally` closing
+      // the tab.
+      assertReadsAsPage(tab.url, params.url);
+
       if (params.waitFor) {
         params.onProgress?.(`waiting for "${params.waitFor}"`);
         const wait = await client.waitFor({
@@ -560,6 +616,13 @@ export function readTool(deps: ReadToolDeps) {
       }
 
       const { snapshot, settledInMs, polled, stalledAtDeadline } = await settleOnPageRendered(tab.tabId, params);
+
+      // The destination is classified at the same moment the host policy measures it — right after
+      // the settle snapshot, before `detectWall` consumes it. Every cache write site stores this
+      // snapshot, so classifying it here is what makes an unclassified destination unwritable.
+      // The `if` is `storable`'s own guard: a snapshot that reports no destination can be neither
+      // classified nor stored.
+      if (snapshot.url) assertReadsAsPage(snapshot.url, params.url);
 
       // One classifier. Its *phrase* evidence is size-bounded — past `INTERSTITIAL_MAX_CHARS` nothing a
       // page says can make it a wall — while its host, empty-page and structural branches are not, so a
@@ -635,6 +698,10 @@ export function readTool(deps: ReadToolDeps) {
 
   async function run(params: ReadParams): Promise<ReadOutcome> {
     assertAllowed(params.url ?? "");
+    // The url-target decisions stay grouped after the address guard, and this one runs before the cache
+    // lookup and any tab: a classified url never opens, so no settle burn on a snapshot whose blankness
+    // `wallWorthWaitingOn` would poll.
+    assertReadsAsPage(params.url ?? "");
     // Also before anything is fetched: a budget we cannot size has no answer worth a round trip, and a
     // page we go and fetch in order to reject the ask is a page whose text has already crossed over.
     const wanted = wantedChars(params);
@@ -709,7 +776,9 @@ export function readTool(deps: ReadToolDeps) {
      * A region read's free by-product: it navigated to the whole page anyway, so the whole page is
      * stored under the unscoped key too — the description's fallback ("read the region and extract on
      * a later full read") then costs no second navigation. `storable` is the same rule the unscoped
-     * path applies, and `client.snapshot` already vetted the destination. The region store rule
+     * path applies, and `client.snapshot` already vetted the destination for the address policy —
+     * hosts, not the vocabulary, which is the classifier's job and is applied at its call sites in
+     * `navigate`. The region store rule
      * (`worthStoring`) is untouched — this writes only the OTHER key.
      */
     function warmFullPage(page: { full: SnapshotResult }): void {
@@ -732,8 +801,10 @@ export function readTool(deps: ReadToolDeps) {
         const stored = hit.value as SnapshotResult & { regionApplied?: true; regionPageChars?: number };
         // Re-checked, not trusted. `blockedHosts` and `allowPrivateHosts` are config the user can
         // change between two calls; the stored page cannot have changed with them, so it is measured
-        // against them again rather than served on the strength of an older decision.
+        // against them again rather than served on the strength of an older decision. A stored value
+        // is likewise not credible about its own kind — the classifier runs on it again.
         assertDestinationAllowed(stored.url);
+        assertReadsAsPage(stored.url, params.url, "stored");
         return outcomeFrom(stored, params, {
           // The requested url, not the stored one: this field exists to stand in when a snapshot
           // reports no destination, and the url we asked for is the one piece of location that the

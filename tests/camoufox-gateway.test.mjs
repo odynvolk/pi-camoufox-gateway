@@ -608,6 +608,29 @@ test("the read description bounds a cached page strictly, the way the guard and 
   assert.match(READ_DESCRIPTION, /younger than/u, `"${READ_DESCRIPTION}" does not say which side of the number counts`);
 });
 
+// Every other model-facing refusal is announced in this description ("Internal addresses are refused
+// unless…"); the file refusal was the one that arrived unannounced.
+test("the read description names the file refusal the classifier holds", () => {
+  assert.match(
+    READ_DESCRIPTION,
+    /non_html_resource/u,
+    `"${READ_DESCRIPTION}" leaves the file refusal uncoded where the model can see it`,
+  );
+  assert.match(
+    READ_DESCRIPTION,
+    /without being opened/u,
+    `"${READ_DESCRIPTION}" does not say the refusal costs no navigation`,
+  );
+  // "Without being opened" is true of the caller-named url only; the redirect branch opens a tab
+  // first and refuses at the destination. The README bullet splits the two — the model-facing
+  // sentence has to hold the same line or it over-promises exactly where the classifier is weakest.
+  assert.match(
+    READ_DESCRIPTION,
+    /redirects to such a file is refused at the destination/u,
+    `"${READ_DESCRIPTION}" does not say a url that redirects to a file is refused at the destination`,
+  );
+});
+
 test("the n schema offers only whole numbers, because the tool refuses anything else", () => {
   // `src/tools/search.ts` rejects a fractional count, so a `Type.Number` here would advertise a value the
   // code then refuses — a schema advertising an input the tool rejects is the same defect as a

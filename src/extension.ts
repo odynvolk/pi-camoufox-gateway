@@ -103,7 +103,8 @@ export const READ_DESCRIPTION =
   "Returns page text (bounded, use offset to continue) and optionally a JSON-Schema extraction. " +
   "Pass region:\"article\" to get just the content region (nav, footers and banners excluded); a page with no recognisable article returns the full page with a note. " +
   "Pages are cached for a few minutes; pass fresh:true when you need the page as it is now, or maxAgeMs when a stored page younger than that many milliseconds would do. " +
-  "Internal addresses are refused unless network.allowPrivateHosts is set.";
+  "Internal addresses are refused unless network.allowPrivateHosts is set. " +
+  "Urls naming a file a browser would not render as text — pdf, zip, images, media — are refused as non_html_resource without being opened; a url that redirects to such a file is refused at the destination; read a page that discusses the file instead.";
 
 export interface ExtensionDepsWithConfig extends ExtensionDeps {
   /** A broken config file must not be silently replaced with defaults. */
@@ -118,6 +119,9 @@ export interface ExtensionDepsWithConfig extends ExtensionDeps {
  * or an unparseable tree proves a browser was there, and `gateway_unreachable` is the clearest case of
  * all: the liveness probe just asked the same thing and got nothing, and a cached one re-throws before a
  * tool runs, so a second dial here would make some of those failures pay a timeout and the rest none.
+ *
+ * `non_html_resource` is not here: it is decided from the url before anything is sent, and a classified
+ * url proves a working gateway — the same fact a diagnosis would have to report.
  */
 const DIAGNOSED_CODES: GatewayErrorCode[] = ["gateway_error", "timeout", "navigation_failed", "tab_not_found"];
 
@@ -453,6 +457,12 @@ export function formatError(error: unknown, context: ErrorContext): { text: stri
     // engine answered and found nothing, which a narrower query can move; this means we could not read
     // the answer, which it cannot.
     lines.push("Nothing on the page had the shape of a link, so this is likelier our parser than your query — repeating it is unlikely to change the answer.");
+  }
+  if (gatewayError.code === "non_html_resource") {
+    // The refusal will not move on retry and there is no gateway fault to hunt: the url names a file.
+    // The honest claim is about this tool, not about browsers — plenty of the vocabulary (pdf, png,
+    // mp4) renders or plays fine in a browser; it is the page-text return that cannot carry it.
+    lines.push("This tool returns page text, and that url names a file whose contents it cannot give you — point the call at a page that discusses the file.");
   }
   // The gateway's own state, when this failure was diagnosed. Printed after the code's advice because
   // that advice is about the code and this is about the service behind it — and before the chain, which

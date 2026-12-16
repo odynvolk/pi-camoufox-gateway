@@ -495,6 +495,27 @@ test("parse_error says whose fault it probably is", () => {
   assert.match(formatted.text, /repeating it is unlikely to change the answer/u);
 });
 
+test("non_html_resource says the file is not a page and what to read instead", () => {
+  // The reader needs to know the refusal will not move — not to retry the url and not to hunt for a
+  // gateway problem — and needs somewhere to go: a page, since this tool only returns page text.
+  const formatted = formatError(
+    new GatewayError("non_html_resource", "https://x.test/whitepaper.pdf is a pdf, and camoufox_read reads pages, not files — nothing was opened", {
+      details: { url: "https://x.test/whitepaper.pdf", suffix: "pdf" },
+    }),
+    ERROR_CONTEXT,
+  );
+
+  assert.match(formatted.text, /^non_html_resource: /u);
+  assert.match(formatted.text, /returns page text/u, "the advice claims something about the tool, not about browsers");
+  assert.equal(/downloads it rather than renders it/u.test(formatted.text), false, "browsers do render pdfs and images — that sentence was false for half the vocabulary");
+  assert.match(formatted.text, /a page that discusses the file/u);
+  // The prose is for the model; the machine facts have to survive the formatting for the script. Same
+  // pin the timeout case holds its `details.url` to.
+  assert.equal(formatted.details.code, "non_html_resource");
+  assert.equal(formatted.details.suffix, "pdf", "the refusal says which suffix it matched");
+  assert.equal(formatted.details.url, "https://x.test/whitepaper.pdf", "and which url it refused");
+});
+
 /**
  * `GET /health` as a diagnosis of a failure that is already being reported.
  *
