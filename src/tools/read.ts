@@ -325,14 +325,27 @@ export function readTool(deps: ReadToolDeps) {
   }
 
   /**
-   * The suffix a url claims, or `undefined`. The pathname alone — query, hash and host are stripped by
-   * the parser, so neither hides a suffix and no host is mistaken for one. A segment with no dot
-   * (`/pdf` as a directory) never matches, while a bare `.pdf` still does. `new URL` is safe here
-   * because `assertAllowed` has already parsed this url successfully.
+   * The suffix a url claims, or `undefined` — best-effort on the obvious path shapes. The parser
+   * strips query and hash, so neither hides a suffix; trailing slashes are stripped, the raw segment
+   * is percent-decoded once (what a server sees — `URL` itself does not decode pathnames; the
+   * decoding `net-policy.ts` notes is host-only), and a path parameter is cut at its `;` before the
+   * dot rule. A malformed escape keeps the raw segment — the check may be confused, never skipped.
+   * A segment with no dot (`/pdf` as a directory) never matches, a bare `.pdf` still does, and no
+   * host is mistaken for one. A last segment that lies about its kind is refused in the conservative
+   * direction: this can only ever produce a refusal, never a wrong `empty_page`. `new URL` is safe
+   * here because `assertAllowed` has already parsed this url successfully.
    */
   function claimedSuffix(url: string): NonHtmlSuffix | undefined {
-    const path = new URL(url).pathname;
-    const segment = path.slice(path.lastIndexOf("/") + 1);
+    const path = new URL(url).pathname.replace(/\/+$/u, "");
+    const raw = path.slice(path.lastIndexOf("/") + 1);
+    let segment = raw;
+    try {
+      segment = decodeURIComponent(raw);
+    } catch {
+      // Malformed escape sequence: match the raw segment, as a server receiving it literally would.
+    }
+    const parameter = segment.indexOf(";");
+    if (parameter >= 0) segment = segment.slice(0, parameter);
     const dot = segment.lastIndexOf(".");
     if (dot < 0) return undefined;
     const suffix = segment.slice(dot + 1).toLowerCase();

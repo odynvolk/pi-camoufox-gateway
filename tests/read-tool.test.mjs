@@ -477,6 +477,32 @@ test("case and a query or hash do not hide the suffix", async (t) => {
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
 });
 
+test("a trailing slash, an encoded dot and a path parameter do not hide the suffix", async (t) => {
+  // Three shapes that read as no-suffix to a naive last-segment rule: a trailing slash leaves an
+  // empty segment, `URL` does not percent-decode pathnames (the `%2e` decoding `net-policy.ts` notes
+  // is host-only), and a path parameter makes the suffix read as `pdf;v=2`. The classifier decodes
+  // once — what the server sees — and cuts the parameter before the dot rule.
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/whitepaper.pdf/",
+    "https://example.test/whitepaper%2Epdf",
+    "https://example.test/whitepaper.pdf;v=2",
+  ]) {
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} still names a pdf`);
+    assert.equal(error.details?.suffix, "pdf", `${url} matched on the decoded suffix`);
+  }
+
+  // A malformed escape makes `decodeURIComponent` throw. The raw segment is matched instead — the
+  // check may be confused, but it may never be skipped.
+  const malformed = await tool.read({ url: "https://example.test/whitepaper%.pdf" }).catch((e) => e);
+  assert.equal(malformed.code, "non_html_resource", "a malformed escape does not skip the check");
+  assert.equal(malformed.details?.suffix, "pdf");
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "and none of them opened a tab");
+});
+
 test("a host that names a file is still a host, and it reads", async (t) => {
   // The suffix is a claim about the url's path and nothing else — `https://download.zip` is a host,
   // and refusing it would refuse every page served from it.
