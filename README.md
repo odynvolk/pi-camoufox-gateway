@@ -91,12 +91,15 @@ Loads a page in the browser and returns its text.
   asking for the maximum. Measured on the budget actually spent, so a hand-built `read.defaultMaxChars`
   is refused on the same path and the message names which of the two is at fault.
 - **A url that names a file is refused as `non_html_resource`, not read.** The last path segment —
-  query and hash stripped first, case-insensitively — is matched against a closed list of suffixes a
-  browser downloads rather than renders: documents, archives, media, images, fonts, executables
-  (`NON_HTML_SUFFIXES` in `src/config.ts`). The refusal names the suffix it matched and happens before
-  any tab opens, so nothing was fetched. A segment with no dot (`/pdf`) is a directory, and formats a
-  browser renders as readable text (`.csv`, `.json`, `.txt`, `.xml`, `.md`) are not on the list — they
-  read normally.
+  query and hash stripped first, case-insensitively, and normalized past a trailing slash, a percent-
+  encoded dot (`%2Epdf`) and a path parameter (`pdf;v=2`) — is matched against a closed list of
+  suffixes a browser has no readable-text rendering for: documents, archives, media, images, fonts,
+  executables (`NON_HTML_SUFFIXES` in `src/config.ts`). The refusal names the suffix it matched. When
+  the url itself names the file it happens before any tab opens, so nothing was fetched; when only
+  the resolved redirect destination names it, the destination is refused at that moment — the tab is
+  closed before any settle poll is spent on it. A segment with no dot (`/pdf`) is a directory, and
+  formats a browser renders as readable text (`.csv`, `.json`, `.txt`, `.xml`, `.md`) are not on the
+  list — they read normally.
 - **`offset` is checked the same way, with 0 as its floor** — that is where a page starts. It ends up in
   `(offset ?? 0) + sliced.length`, and `+` concatenates: an `offset` of `"100"` used to come back as a
   `nextOffset` of `"100100"`, rendered to the model as the way to continue and copied into a
@@ -321,7 +324,7 @@ gateway says it is coming back would be a worse outage than the one being diagno
 | `private_network` | url — or a redirect it landed on — is an internal address and `network.allowPrivateHosts` is off |
 | `destination_unreported` | nothing would say where the tab ended up, so the page was not returned |
 | `blocked_url` | not an http(s) url |
-| `non_html_resource` | the url's last path segment ends in a suffix a browser downloads rather than renders (pdf, archive, media, image, font, executable) — classified from the url before any tab opens, nothing was fetched |
+| `non_html_resource` | the url's last path segment — or the destination a redirect landed on — ends in a suffix a browser has no readable-text rendering for (pdf, archive, media, image, font, executable): the request url is classified before any tab opens, a redirect destination at that moment, and nothing is returned either way |
 | `tab_not_found` | the tab was closed under us (session teardown or a stray sweep) |
 | `unsupported` | bad input or an engine we have no adapter for — nothing was fetched. Includes a `schema` with the wrong `type`, or a property with no `x-ref` |
 | `timeout` / `aborted` | deadline hit / tool call cancelled. A `timeout` is one engine's answer and not the search's: the chain asks the next engine |
