@@ -7,8 +7,8 @@
  * rendered site answers with its skeleton, and the old code snapshotted that and called it the page.
  */
 
-import type { CamoufoxConfig, RegionName } from "../config.ts";
-import { isRecord, REGION_NAMES } from "../config.ts";
+import type { CamoufoxConfig, NonHtmlSuffix, RegionName } from "../config.ts";
+import { isRecord, NON_HTML_SUFFIXES, REGION_NAMES } from "../config.ts";
 import type { Cache } from "../cache.ts";
 import { describeArgument, GatewayError } from "../errors.ts";
 import type { GatewayClient, SnapshotResult } from "../gateway.ts";
@@ -324,6 +324,30 @@ export function readTool(deps: ReadToolDeps) {
     assertTabUrlAllowed(url, urlPolicyFromConfig(config));
   }
 
+  /**
+   * The suffix a url claims, or `undefined`. Query and hash come off first — neither hides a suffix —
+   * and a segment with no dot (`/pdf` as a directory) never matches, while a bare `.pdf` still does.
+   */
+  function claimedSuffix(url: string): NonHtmlSuffix | undefined {
+    const path = url.split(/[?#]/u)[0] ?? "";
+    const segment = path.slice(path.lastIndexOf("/") + 1);
+    const dot = segment.lastIndexOf(".");
+    if (dot < 0) return undefined;
+    const suffix = segment.slice(dot + 1).toLowerCase();
+    return (NON_HTML_SUFFIXES as readonly string[]).includes(suffix) ? (suffix as NonHtmlSuffix) : undefined;
+  }
+
+  /** A url naming a file no browser renders as text is refused from the url alone — see `run`. */
+  function assertReadsAsPage(url: string): void {
+    const suffix = claimedSuffix(url);
+    if (suffix === undefined) return;
+    throw new GatewayError(
+      "non_html_resource",
+      `${url} is a ${suffix}, and camoufox_read reads pages, not files — nothing was opened`,
+      { details: { url, suffix } },
+    );
+  }
+
   /** The check `GatewayClient.snapshot` applies to a reported destination, applied again on a cache hit. */
   function assertDestinationAllowed(url: string): void {
     assertTabUrlAllowed(url, urlPolicyFromConfig(config), "destination");
@@ -635,6 +659,10 @@ export function readTool(deps: ReadToolDeps) {
 
   async function run(params: ReadParams): Promise<ReadOutcome> {
     assertAllowed(params.url ?? "");
+    // The url-target decisions stay grouped after the address guard, and this one runs before the cache
+    // lookup and any tab: a classified url never opens, so no settle burn on a snapshot whose blankness
+    // `wallWorthWaitingOn` would poll.
+    assertReadsAsPage(params.url ?? "");
     // Also before anything is fetched: a budget we cannot size has no answer worth a round trip, and a
     // page we go and fetch in order to reject the ask is a page whose text has already crossed over.
     const wanted = wantedChars(params);

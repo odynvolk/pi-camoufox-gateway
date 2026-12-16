@@ -32,6 +32,7 @@ export type GatewayErrorCode =
   | "empty_page"
   | "parse_error"
   | "extraction_empty"
+  | "non_html_resource"
   | "unsupported";
 
 export class GatewayError extends Error {

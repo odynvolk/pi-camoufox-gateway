@@ -428,6 +428,21 @@ test("refuses non-http schemes before touching the gateway", async (t) => {
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
 });
 
+test("classifies a pdf url before the gateway is touched", async (t) => {
+  const { fake, tool } = setup(t);
+
+  const error = await tool.read({ url: "https://example.test/whitepaper.pdf" }).catch((e) => e);
+
+  assert.equal(error.code, "non_html_resource");
+  assert.ok(error instanceof Error, "a refusal, not a result wearing an error's clothes");
+  assert.match(error.message, /whitepaper\.pdf/u, "the message names the url that was refused");
+  assert.match(error.message, /pdf/u, "and the suffix it matched on");
+  assert.match(error.message, /reads pages/u, "and says what this tool does instead");
+  assert.equal(error.retryable, false, "a url does not become a page by asking again");
+  assert.deepEqual(error.details, { url: "https://example.test/whitepaper.pdf", suffix: "pdf" });
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "classified from the url alone, no tab and no settle burn");
+});
+
 test("blockedHosts is enforced client-side because the gateway has no policy", async (t) => {
   const { fake, tool } = setup(t, { blockedHosts: ["internal.test", "*.corp.test"] });
 

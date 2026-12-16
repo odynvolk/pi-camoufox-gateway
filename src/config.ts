@@ -27,6 +27,65 @@ export const REGION_NAMES = ["article"] as const;
 
 export type RegionName = (typeof REGION_NAMES)[number];
 
+/**
+ * The closed non-html vocabulary, in `REGION_NAMES`' posture: one source for the union type and the
+ * runtime classifier. Only formats a browser downloads rather than renders as readable text — a csv or
+ * json served directly snapshots as text today, and refusing it would turn a working read into a refusal.
+ */
+export const NON_HTML_SUFFIXES = [
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "ppt",
+  "pptx",
+  "zip",
+  "gz",
+  "tgz",
+  "tar",
+  "rar",
+  "7z",
+  "bz2",
+  "xz",
+  "exe",
+  "dmg",
+  "msi",
+  "iso",
+  "bin",
+  "mp3",
+  "wav",
+  "ogg",
+  "flac",
+  "m4a",
+  "mp4",
+  "mov",
+  "avi",
+  "mkv",
+  "webm",
+  "mpg",
+  "mpeg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "svg",
+  "ico",
+  "tif",
+  "tiff",
+  "heic",
+  "avif",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+] as const;
+
+export type NonHtmlSuffix = (typeof NON_HTML_SUFFIXES)[number];
+
 export interface EngineConfig {
   name: EngineName;
   enabled: boolean;
