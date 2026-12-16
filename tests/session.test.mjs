@@ -509,6 +509,11 @@ test("non_html_resource says the file is not a page and what to read instead", (
   assert.match(formatted.text, /returns page text/u, "the advice claims something about the tool, not about browsers");
   assert.equal(/downloads it rather than renders it/u.test(formatted.text), false, "browsers do render pdfs and images — that sentence was false for half the vocabulary");
   assert.match(formatted.text, /a page that discusses the file/u);
+  // The prose is for the model; the machine facts have to survive the formatting for the script. Same
+  // pin the timeout case holds its `details.url` to.
+  assert.equal(formatted.details.code, "non_html_resource");
+  assert.equal(formatted.details.suffix, "pdf", "the refusal says which suffix it matched");
+  assert.equal(formatted.details.url, "https://x.test/whitepaper.pdf", "and which url it refused");
 });
 
 /**
