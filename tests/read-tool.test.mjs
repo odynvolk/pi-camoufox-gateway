@@ -9,6 +9,7 @@ import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { createCache } from "../src/cache.ts";
 import { readTool, REGION_EXPRESSION, REGION_MAX_TEXT_FACTOR } from "../src/tools/read.ts";
+import { NON_HTML_SUFFIXES } from "../src/config.ts";
 import { createExtension } from "../src/extension.ts";
 import { STABLE_ROUNDS } from "../src/settle.ts";
 import { assertHostAllowed, urlPolicyFromConfig } from "../src/net-policy.ts";
@@ -441,6 +442,62 @@ test("classifies a pdf url before the gateway is touched", async (t) => {
   assert.equal(error.retryable, false, "a url does not become a page by asking again");
   assert.deepEqual(error.details, { url: "https://example.test/whitepaper.pdf", suffix: "pdf" });
   assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "classified from the url alone, no tab and no settle burn");
+});
+
+test("every suffix in the vocabulary classifies, the whole vocabulary", async (t) => {
+  // The list is closed and model-invisible, so the pin is the list itself: a suffix added to
+  // `NON_HTML_SUFFIXES` must classify here, and the loop says which one was matched, not just that
+  // something was.
+  const { fake, tool } = setup(t);
+
+  for (const suffix of NON_HTML_SUFFIXES) {
+    const url = `https://example.test/resource.${suffix}`;
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} names a file a browser downloads`);
+    assert.equal(error.details?.suffix, suffix, "the refusal names the suffix it matched");
+  }
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0, "none of them opened a tab");
+});
+
+test("case and a query or hash do not hide the suffix", async (t) => {
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/Whitepaper.PDF",
+    "https://example.test/whitepaper.pdf?v=2",
+    "https://example.test/whitepaper.pdf#page=3",
+    "https://example.test/whitepaper.PDF?x=1#p",
+  ]) {
+    const error = await tool.read({ url }).catch((e) => e);
+    assert.equal(error.code, "non_html_resource", `${url} still names a pdf`);
+    assert.equal(error.details?.suffix, "pdf");
+  }
+
+  assert.equal(fake.state.calls.filter((c) => c.path !== "/").length, 0);
+});
+
+test("a directory named pdf and the formats a browser renders as text all read", async (t) => {
+  // The two ways the classifier must stay quiet: a last segment with no dot is a directory, and a
+  // directly-served text document snapshots as readable text today — refusing it would turn a
+  // working read into a refusal.
+  const { fake, tool } = setup(t);
+
+  for (const url of [
+    "https://example.test/pdf",
+    "https://docs.example.test/pdf/report",
+    "https://example.test/whitepaper.pdf.txt",
+    "https://example.test/data.csv",
+    "https://example.test/feed.json",
+    "https://example.test/notes.txt",
+    "https://example.test/readme.md",
+    "https://example.test/sitemap.xml",
+  ]) {
+    const out = await tool.read({ url });
+    assert.ok(out.text.includes(`Page: ${url}`), `${url} is read, not refused`);
+  }
+
+  assert.ok(fake.state.calls.some((c) => c.path === "/tabs/open"), "and these really went to the gateway");
 });
 
 test("blockedHosts is enforced client-side because the gateway has no policy", async (t) => {
