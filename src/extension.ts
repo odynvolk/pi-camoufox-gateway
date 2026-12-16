@@ -103,7 +103,8 @@ export const READ_DESCRIPTION =
   "Returns page text (bounded, use offset to continue) and optionally a JSON-Schema extraction. " +
   "Pass region:\"article\" to get just the content region (nav, footers and banners excluded); a page with no recognisable article returns the full page with a note. " +
   "Pages are cached for a few minutes; pass fresh:true when you need the page as it is now, or maxAgeMs when a stored page younger than that many milliseconds would do. " +
-  "Internal addresses are refused unless network.allowPrivateHosts is set.";
+  "Internal addresses are refused unless network.allowPrivateHosts is set. " +
+  "Urls naming a file a browser would not render as text — pdf, zip, images, media — are refused as non_html_resource without being opened; read a page that discusses the file instead.";
 
 export interface ExtensionDepsWithConfig extends ExtensionDeps {
   /** A broken config file must not be silently replaced with defaults. */
