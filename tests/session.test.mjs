@@ -506,7 +506,8 @@ test("non_html_resource says the file is not a page and what to read instead", (
   );
 
   assert.match(formatted.text, /^non_html_resource: /u);
-  assert.match(formatted.text, /downloads it rather than renders it/u);
+  assert.match(formatted.text, /returns page text/u, "the advice claims something about the tool, not about browsers");
+  assert.equal(/downloads it rather than renders it/u.test(formatted.text), false, "browsers do render pdfs and images — that sentence was false for half the vocabulary");
   assert.match(formatted.text, /a page that discusses the file/u);
 });
 

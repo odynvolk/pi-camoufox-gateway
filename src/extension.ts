@@ -459,8 +459,9 @@ export function formatError(error: unknown, context: ErrorContext): { text: stri
   }
   if (gatewayError.code === "non_html_resource") {
     // The refusal will not move on retry and there is no gateway fault to hunt: the url names a file.
-    // The advice is the way out — this tool returns page text, so point it at a page.
-    lines.push("A browser downloads it rather than renders it, so there is no page here to read — point the call at a page that discusses the file.");
+    // The honest claim is about this tool, not about browsers — plenty of the vocabulary (pdf, png,
+    // mp4) renders or plays fine in a browser; it is the page-text return that cannot carry it.
+    lines.push("This tool returns page text, and that url names a file whose contents it cannot give you — point the call at a page that discusses the file.");
   }
   // The gateway's own state, when this failure was diagnosed. Printed after the code's advice because
   // that advice is about the code and this is about the service behind it — and before the chain, which
