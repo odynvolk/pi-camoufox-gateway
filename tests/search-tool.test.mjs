@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { withFakeGateway } from "./helpers/fake_gateway.mjs";
+import { openCalls, withFakeGateway } from "./helpers/fake_gateway.mjs";
 import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { urlPolicyFromConfig } from "../src/net-policy.ts";
@@ -1404,4 +1404,162 @@ test("content: an abort mid-visit propagates the aborted code, the queued visits
     [serpUrl, ...urls.slice(0, 3)],
     "three tabs at most were ever asked for; the queued two failed fast on the dead signal instead of opening",
   );
+});
+
+// --- cache sharing between the two tools (U5) -------------------
+
+test("content: a visit racing a concurrent camoufox_read of the same url costs exactly one tab", async (t) => {
+  // Single-flight is the whole premise of the shared cache (review C1a): pi issues parallel tool
+  // calls, and a content search overlapping a read of the same url must not double-navigate it.
+  // The hung open guarantees the overlap — whoever arrives second rides the first caller's in-flight
+  // produce, whichever of the two got there first.
+  const { fake, tool, client, config, cache } = setup(t, {
+    ...(await contentSerpFakeOptions()),
+    hangUrls: new Set([VISITED_DIRECT_2]),
+    hangForMs: 200,
+  });
+  const read = readTool({ client, config, cache, userId: "u1" });
+
+  const [search, page] = await Promise.all([
+    tool.search({ query: CONTENT_QUERY, content: true }),
+    read.read({ url: VISITED_DIRECT_2 }),
+  ]);
+
+  const raced = openCalls(fake).filter((c) => c.body.url === VISITED_DIRECT_2);
+  assert.equal(raced.length, 1, `the visit and the read opened ${raced.length} tabs at ${VISITED_DIRECT_2} — single-flight shared nothing`);
+  assert.equal(openCalls(fake).length, 6, "the SERP plus exactly the five visits — the race added no navigation anywhere");
+  assert.ok(page.text.startsWith("BODY-2"), "the read got the page");
+  assert.ok(search.results[1].content.startsWith("BODY-2"), "and so did the visit — one produce, two answers");
+});
+
+test("content: a repeat content search inside cache.pageMs opens nothing — not the SERP, and not one visit", async (t) => {
+  // Review C1b: the second call is the case the cache exists for. The call log is pinned as a list,
+  // so a re-opened SERP or a pool that navigated despite holding every page shows up as an extra
+  // entry; the forwarded-note absence proves the pool itself never reached for a tab.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  await tool.search({ query: CONTENT_QUERY, content: true });
+  const afterFirst = openCalls(fake).map((c) => c.body.url);
+  const serpUrl = await engineResultsUrl("google", CONTENT_QUERY);
+  assert.deepEqual(afterFirst, [serpUrl, ...CONTENT_VISITED_URLS], "the first call paid the SERP plus five visits");
+
+  const notes = [];
+  const second = await tool.search({ query: CONTENT_QUERY, content: true, onProgress: (note) => notes.push(note) });
+
+  assert.deepEqual(openCalls(fake).map((c) => c.body.url), afterFirst, "zero new opens: the SERP tab stayed cached and no visit re-navigated");
+  assert.equal(second.fromCache, true);
+  assert.equal(notes.some((note) => /^opening /u.test(note)), false, `the pool navigated anyway: ${JSON.stringify(notes)}`);
+  assert.ok(notes.includes("reading 5 result(s)"), "it still announced the reading it did from the caches");
+  for (const [index, result] of second.results.slice(0, 5).entries()) {
+    assert.ok(result.content?.startsWith(`BODY-${index + 1}`), `result ${index + 1} lost its body to the cache`);
+  }
+});
+
+test("content: after a wrapper visit, read(destination) hits the warm without navigating, and read(wrapper) still serves its own key", async (t) => {
+  // The headline win (decision 6) through the real read path: what `warmDestination` wrote must be
+  // exactly what read's cache-hit branch consumes — dated, replayable, and credited to the stored
+  // destination. Both keys serve: the destination because the model asks for it, the wrapper
+  // because that is what `pageCacheKey` keys on.
+  const { fake, tool, client, config, cache } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+  assert.equal(out.results[0].url, DEST_1, "the visit revealed the destination the follow-up will ask for");
+  const opensAfterSearch = openCalls(fake).length;
+
+  const read = readTool({ client, config, cache, userId: "u1" });
+  const destination = await read.read({ url: DEST_1 });
+  assert.equal(destination.fromCache, true, "the natural follow-up is a hit, not a second navigation");
+  assert.equal("pageAgeMs" in destination, true, "a hit dates itself — the age story lives here, not in the block");
+  assert.equal(typeof destination.pageAgeMs, "number");
+  assert.equal(destination.url, DEST_1, "read's own hit branch replays the stored destination off the stored page");
+  assert.ok(destination.text.startsWith("BODY-1"), "and hands back the very page the visit read");
+  assert.equal(openCalls(fake).length, opensAfterSearch, "the fake's log proves the hit opened nothing");
+
+  const wrapper = await read.read({ url: VISITED_WRAPPED_1 });
+  assert.equal(wrapper.fromCache, true, "both keys carry the page");
+  assert.equal(wrapper.url, DEST_1, "the wrapper key replays the destination too — it stores read's own value");
+  assert.ok(wrapper.text.startsWith("BODY-1"));
+  assert.equal(openCalls(fake).length, opensAfterSearch, "and that hit opened nothing either");
+});
+
+test("content: a thin visit and a walled visit store nothing under the wrapper key or the destination key", async (t) => {
+  // The store rule is `read`'s `storable`, and search's second write may not out-run it: a skeleton
+  // or a wall earns neither key. Pinned through the search path — peek proves the absence, and the
+  // follow-up reads prove it is real absence by having to navigate.
+  const query = "warm-nothing";
+  const wrapperThin = "https://www.google.com/goto?url=CT1";
+  const thinDest = "https://thin-dest.test/page";
+  const wrapperWall = "https://www.google.com/goto?url=CW1";
+  const wallDest = "https://wall-dest.test/page";
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const serpUrl = await engineResultsUrl("google", query);
+  const serp = [wrapperThin, wrapperWall]
+    .map((url, index) => `- link "Nope ${index + 1}" [e${index + 2}]:\n  - /url: ${url}\n  - text: the one that never stored`)
+    .join("\n");
+  const { fake, tool, client, config, cache } = setup(t, {
+    pageContents: new Map([
+      [serpUrl, serp],
+      [wallDest, U4_CONSENT],
+      [thinDest, articleBody("never-served")],
+    ]),
+    snapshotScripts: new Map([[thinDest, [skeleton]]]),
+    redirects: new Map([
+      [wrapperThin, thinDest],
+      [wrapperWall, wallDest],
+    ]),
+    config: { read: { waitForSettleMs: 60, settlePollMs: 20 } },
+  });
+  const key = (url) => `read:${new URL(url).href}:0:full`;
+
+  const out = await tool.search({ query, content: true });
+
+  assert.equal(out.results[0].contentThin, true, "the thin visit still answered, disclosed — it just earns no entry");
+  assert.equal(out.results[1].visitError?.code, "consent_wall", "the walled visit degraded on read's own code");
+  for (const url of [wrapperThin, thinDest, wrapperWall, wallDest]) {
+    assert.equal(cache.peek(key(url)), undefined, `${url} was stored under a key — a skeleton or a wall cannot be a cached page`);
+  }
+
+  const read = readTool({ client, config, cache, userId: "u1" });
+  const thinOpensBefore = openCalls(fake).filter((c) => c.body.url === thinDest).length;
+  const thinAgain = await read.read({ url: thinDest });
+  assert.equal(thinAgain.fromCache, undefined, "the follow-up read found no entry to serve and had to navigate");
+  assert.equal(
+    openCalls(fake).filter((c) => c.body.url === thinDest).length,
+    thinOpensBefore + 1,
+    "and the fake's log shows that navigation",
+  );
+
+  const wallOpensBefore = openCalls(fake).filter((c) => c.body.url === wallDest).length;
+  const wallAgain = await read.read({ url: wallDest }).catch((error) => error);
+  assert.equal(wallAgain.code, "consent_wall", "the wall is classified again — nothing cached it to skip that");
+  assert.equal(
+    openCalls(fake).filter((c) => c.body.url === wallDest).length,
+    wallOpensBefore + 1,
+    "and the refused read still paid for the navigation the cache did not spare",
+  );
+});
+
+test("content: blocks answered from the page cache carry no age claim, while the follow-up read dates itself", async (t) => {
+  // Decision 8: a shared hit cannot vouch for when its page was fetched, so the block stays silent
+  // about age and freshness — the SERP line is carved out because decision 8 scoped its wording,
+  // and everything else in the rendered answer must make no such claim. The read is the other side
+  // of the pin: there the age is owed, and it is paid.
+  const { fake, tool, client, config, cache } = setup(t, await contentSerpFakeOptions());
+
+  await tool.search({ query: CONTENT_QUERY, content: true });
+  const cached = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.equal(cached.fromCache, true, "the SERP answered from cache — the visits below rode the page caches");
+  for (const result of cached.results.slice(0, 5)) {
+    assert.equal(typeof result.content, "string", "every block under examination really is a cache answer");
+  }
+  const body = cached.text.replace(/^\(the results page was served from cache; \d+ result\(s\) visited\)$/mu, "");
+  for (const claim of [/from cache/iu, /fresh/iu, /\bage\b/iu, /pageAgeMs/u, /this copy is/u, /not re-fetched/u, /stale/iu, /fromCache/u]) {
+    assert.equal(claim.test(body), false, `the answer claimed ${claim} — a shared hit cannot vouch for fetch time`);
+  }
+
+  const read = readTool({ client, config, cache, userId: "u1" });
+  const followUp = await read.read({ url: VISITED_DIRECT_2 });
+  assert.equal(followUp.fromCache, true, "the same page on the read path is named a cache answer");
+  assert.equal(typeof followUp.pageAgeMs, "number", "and it carries the age the block was forbidden to invent");
 });
