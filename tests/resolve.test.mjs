@@ -397,8 +397,8 @@ function reportingClient(destination) {
 }
 
 test("the same wrapper asked twice inside the negative-cache window says why twice, in the same words", async (t) => {
-  // `resolveError` is on the wire (`src/camoufox-gateway.ts` → `resolveError: Type.Optional(Type.String(`),
-  // and the fresh path always sets it, so a caller that asked once got "stayed on the redirect wrapper" and
+  // `resolveError` was on the wire until the param's removal, and the fresh path always sets it, so a
+  // caller that asked once got "stayed on the redirect wrapper" and
   // a caller that asked again 5 seconds later got nothing — the same wrapper, the same cause, two different
   // answers. The reason is now recorded with the refusal and replayed from there, which is the only way the
   // read path can report what was *found* rather than what it would have said.

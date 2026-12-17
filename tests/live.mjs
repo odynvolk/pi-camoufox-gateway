@@ -2,7 +2,8 @@
  * Live smoke test. Skipped unless CAMOUFOX_LIVE=1.
  *
  * The unit suite proves our logic against recorded fixtures. This proves the three things fixtures
- * cannot: the gateway still answers, redirects still resolve, and we still leave no tabs behind.
+ * cannot: the gateway still answers, pages still arrive at a destination the gateway reports, and we
+ * still leave no tabs behind.
  */
 
 import test from "node:test";
@@ -32,11 +33,10 @@ test("live: search returns real results", { skip: !live }, async () => {
   assert.ok(outcome.details.results.every((r) => r.url.startsWith("http")));
 });
 
-test("live: resolve turns wrappers into final urls", { skip: !live }, async () => {
-  const outcome = await extension.search({ query: "daijro camoufox github", resolve: true, n: 3 });
-  const wrapped = outcome.details.results.filter((r) => /google\.com\/goto\?url=/u.test(r.url));
-  assert.equal(wrapped.length, 0, `unresolved urls: ${JSON.stringify(wrapped.map((r) => r.url))}`);
-});
+// TODO(U2, docs/plans/2026-12-17-search-returns-content.md): the `content: true` live case lands with the
+// param itself — a live case written now would only prove that an unknown key is ignored. It must check
+// that `extension.search({ query, content: true })` returns attributed text for the top results, so the
+// live suite cannot rot silently on a param `npm test` cannot see. The retired resolve live case lived here.
 
 test("live: read is bounded and says so", { skip: !live }, async () => {
   const outcome = await extension.read({ url: "https://github.com/daijro/camoufox" });

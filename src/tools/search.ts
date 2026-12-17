@@ -1,6 +1,6 @@
 /**
- * The search side of the extension: cache → engine chain → optional url resolution → model-facing
- * text. It owns no HTTP of its own; that lives behind `GatewayClient`.
+ * The search side of the extension: cache → engine chain → model-facing text. It owns no HTTP of
+ * its own; that lives behind `GatewayClient`.
  */
 
 import { ENGINE_NAMES, isEngineName, MAX_SEARCH_RESULTS, type CamoufoxConfig } from "../config.ts";
@@ -8,7 +8,6 @@ import { describeArgument, GatewayError } from "../errors.ts";
 import { searchWithFallback, type TriedStep } from "../engines/chain.ts";
 import type { Engine } from "../engines/types.ts";
 import type { GatewayClient } from "../gateway.ts";
-import { resolveUrls, type ResolvableResult } from "../resolve.ts";
 import type { SearchResult } from "../snapshot.ts";
 import type { Cache } from "../cache.ts";
 
@@ -24,6 +23,7 @@ export interface SearchParams {
   query: string;
   n?: number;
   engine?: string;
+  /** Kept only as the refusal's read: any value here is the removed resolve path being asked for. */
   resolve?: boolean;
   signal?: AbortSignal;
   /** What the chain is doing right now, for the tool UI. */
@@ -36,7 +36,7 @@ export type CachedSearch = Omit<SearchOutcome, "text" | "clampedTo" | "shortBy" 
 export interface SearchOutcome {
   query: string;
   engine: string;
-  results: ResolvableResult[];
+  results: SearchResult[];
   tried: TriedStep[];
   /**
    * What the caller asked for, kept so the output can admit when it got fewer.
@@ -92,7 +92,7 @@ function engineLabel(result: SearchResult): string {
 export function formatResults(outcome: {
   query: string;
   engine: string;
-  results: ResolvableResult[];
+  results: SearchResult[];
   tried: TriedStep[];
   /** What the caller asked for, kept so the output can admit when it got fewer. */
   requested?: number;
@@ -116,7 +116,7 @@ export function formatResults(outcome: {
   const asked = outcome.requested !== undefined && outcome.requested !== outcome.results.length ? ` (${outcome.results.length} of ${outcome.requested} asked for)` : "";
   lines.push(`Search results for "${outcome.query}" — ${outcome.results.length} result(s)${asked}${via}:`);
   outcome.results.forEach((result, index) => {
-    const suffix = result.resolved === false ? " [url unresolved]" : "";
+    const suffix = result.resolvable === true ? " [url unresolved]" : "";
     lines.push(`${index + 1}. ${result.title}\n   ${result.url}${suffix}\n   ${engineLabel(result)}${result.snippet ? ` — ${result.snippet}` : ""}`);
   });
   if (outcome.clampedTo !== undefined) {
@@ -175,7 +175,17 @@ export function searchTool(deps: SearchToolDeps) {
       );
     }
     const clamped = Math.max(1, Math.min(requested, MAX_SEARCH_RESULTS));
-    const resolve = params.resolve === true;
+    // Refused rather than rounded: the resolve path is removed, and answering a cost-bearing ask with the
+    // cheaper pointer call — or with a generic schema error — hides both facts. `true` and `false` are both
+    // refused (a boolean that only works as `false` is a trap); null is absence, as every nullish argument
+    // here is.
+    if (params.resolve !== undefined && params.resolve !== null) {
+      throw new GatewayError(
+        "unsupported",
+        `"resolve" is removed — visited results now report their destination automatically,`
+          + ` and content: true is the way to ask for more`,
+      );
+    }
 
     // One answer to "did the caller name an engine", in one expression, so the filter and the refusal
     // below cannot disagree — same reason `wantedChars` is one expression in `read.ts`. `??` puts `null`
@@ -245,19 +255,8 @@ export function searchTool(deps: SearchToolDeps) {
       return { query, engine: chain.engine, results: chain.results, tried: chain.tried };
     }, config.cache.serpMs, { shouldStore: () => !pagePolled });
 
-    // Resolution happens after the cache and only for what will be shown: a wrapper costs one page
-    // load each, so we never resolve urls the caller did not ask to see.
+    // What will be shown: the outcome slices, the cache never does.
     const visible = outcome.results.slice(0, clamped);
-    // One navigation per wrapper url, three at a time, after the last engine note — so without this the
-    // call says nothing while it is still navigating. The count names the wrappers, an upper bound on the
-    // tabs opened: a wrapper already in the url cache costs no navigation.
-    if (resolve) {
-      const wrapping = visible.filter((result) => result.resolvable).length;
-      if (wrapping > 0) params.onProgress?.(`resolving ${wrapping} url${wrapping === 1 ? "" : "s"}`);
-    }
-    const results = resolve
-      ? await resolveUrls(visible, { client, userId, signal: params.signal, cache, ttlMs: config.cache.pageMs })
-      : visible;
 
     // Two different surprises, and they need different words: the tool's own ceiling is a number, but a
     // clean page can also simply have fewer results than we asked for — or more, which is the case that
@@ -266,10 +265,10 @@ export function searchTool(deps: SearchToolDeps) {
     const pageCarried = outcome.results.length > visible.length ? outcome.results.length : undefined;
     const shaped = {
       ...outcome,
-      results,
+      results: visible,
       requested,
       ...(clampedTo ? { clampedTo } : {}),
-      ...(results.length < Math.min(requested, clamped) ? { shortBy: Math.min(requested, clamped) - results.length } : {}),
+      ...(visible.length < Math.min(requested, clamped) ? { shortBy: Math.min(requested, clamped) - visible.length } : {}),
       ...(pageCarried === undefined ? {} : { pageCarried }),
       ...(settledInMs > 0 ? { settledInMs } : {}),
       ...(fromCache ? { fromCache: true } : {}),

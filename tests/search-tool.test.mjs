@@ -229,46 +229,63 @@ test("a fractional search.maxResults is refused at the tool, not only by the val
   );
 });
 
-test("resolve fills in final urls and reports ones that stayed wrapped", async (t) => {
-  const { client, config, engines } = setup(t);
-  const tool = searchTool({ client, engines, config, cache: createCache(), userId: "u1" });
+test("resolve is refused for any value it is given, because the param is removed", async (t) => {
+  // Refused, not ignored and not aliased: a boolean that only works as `false` is a trap, so `false` is
+  // refused alongside `true`, and the answer names the replacement rather than just the deletion. The
+  // `content` pair pins the removal's order — the refusal fires whatever else the call asks for.
+  const { fake, tool } = setup(t);
 
-  const out = await tool.search({ query: "camoufox daijro", resolve: true });
-
-  assert.ok(out.results.length > 0);
-  for (const result of out.results) {
-    assert.equal(result.resolved, true, `expected resolution, got ${result.url}`);
-    assert.ok(!result.url.includes("goto"), `still wrapped: ${result.url}`);
+  for (const params of [
+    { query: "camoufox", resolve: true },
+    { query: "camoufox", resolve: false },
+    { query: "camoufox", resolve: true, content: true },
+    { query: "camoufox", resolve: false, content: true },
+  ]) {
+    const error = await tool.search(params).catch((e) => e);
+    assert.equal(error.code, "unsupported", `"resolve: ${String(params.resolve)}" must be refused, not honoured`);
+    assert.match(error.message, /resolve.*removed/us, "the message says the param is gone, not merely unavailable today");
+    assert.match(error.message, /destination/u, "and names that visited results now report where they landed");
+    assert.match(error.message, /content: true/u, "and points at the way to ask for more");
   }
-  assert.equal(client.openTabCount(), 0, "resolver tabs are closed");
+
+  assert.equal(fake.state.calls.length, 0, "the refusal is pre-flight: the gateway was never asked for anything");
 });
 
-test("resolution is narrated, and only when something is being resolved", async (t) => {
-  // The engine notes stop once a page is parsed, but resolution is the part the description warns the
-  // model about — one navigation per wrapper url — and it came after the last note in silence.
-  const direct = Array.from(
-    { length: 3 },
-    (_unused, i) => `- link "Direct ${i + 1}" [e${i + 1}]:\n  - /url: https://example.test/d${i + 1}\n  - text: snippet ${i + 1}`,
-  ).join("\n");
-  const { tool } = setup(t, { pageContents: new Map([[await engineResultsUrl("google", "direct"), direct]]) });
+test("resolve null is the absence it looks like, and runs the pointer search", async (t) => {
+  // Null belongs with "absent", as every other nullish argument here does — the refusal above is for a
+  // value that was actually sent.
+  const { fake, tool } = setup(t);
 
-  const resolving = [];
-  const out = await tool.search({ query: "camoufox", resolve: true, onProgress: (note) => resolving.push(note) });
-  // Read off what resolution reported, not off `resolvable`: a url that was a wrapper going in stops being
-  // one on the way out, so `resolved` (present only where a wrapper was attempted) is the population the
-  // note counted.
-  const wrapped = out.results.filter((r) => r.resolved === true || r.resolved === false).length;
-  assert.ok(wrapped > 0, "the default fake SERP has to carry wrapper urls, or this proves nothing");
-  assert.ok(resolving.includes(`resolving ${wrapped} urls`), `no count note in ${JSON.stringify(resolving)}`);
+  const out = await tool.search({ query: "camoufox", resolve: null });
 
-  const plain = [];
-  await tool.search({ query: "camoufox daijro", onProgress: (note) => plain.push(note) });
-  assert.equal(plain.some((note) => /resolving/u.test(note)), false, "nothing was navigated, so nothing was claimed");
+  assert.ok(out.results.length > 0, "a null resolve neither refused the call nor navigated anything");
+  assert.equal(out.engine, "google");
+  const wrapped = out.results.filter((r) => r.resolvable);
+  assert.ok(wrapped.length > 0, "the default fake SERP has to carry wrapper urls, or this proves nothing");
+  assert.ok(wrapped.every((r) => /goto\?url=/u.test(r.url)), "pointers keep wrappers raw — `read` follows them");
+  assert.equal(fake.state.calls.filter((c) => c.path === "/tabs/open").length, 1, "the SERP tab is the only navigation");
+});
 
-  const unwrapped = [];
-  const directOut = await tool.search({ query: "direct", resolve: true, onProgress: (note) => unwrapped.push(note) });
-  assert.equal(directOut.results.some((r) => r.resolvable), false, "this page has no wrapper, so resolve has nothing to do");
-  assert.equal(unwrapped.some((note) => /resolving/u.test(note)), false, "a count of nothing would be a promise of work not coming");
+test("a wrapper is marked in the pointer lines with no resolve ask to make first", async (t) => {
+  // The `[url unresolved]` suffix survived the removal, keyed off `resolvable` alone: it marks that only
+  // navigating reveals where the url goes, which is true whether or not anyone asked to navigate.
+  const { tool } = setup(t);
+
+  const out = await tool.search({ query: "camoufox" });
+
+  const lines = out.text.split("\n");
+  assert.ok(out.results.some((r) => r.resolvable), "the default fake SERP has to carry wrappers, or this proves nothing");
+  for (const result of out.results) {
+    const urlLine = lines.find((line) => line.includes(result.url));
+    assert.ok(urlLine, `no url line for ${result.url}`);
+    assert.equal(
+      urlLine.endsWith("[url unresolved]"),
+      result.resolvable === true,
+      `the suffix marks exactly the wrappers: ${JSON.stringify(urlLine)}`,
+    );
+    assert.equal("resolved" in result, false, "the resolve verdict is off the result");
+    assert.equal("resolveError" in result, false, "and its reason went with it");
+  }
 });
 
 test("reports the engine chain it tried", async (t) => {

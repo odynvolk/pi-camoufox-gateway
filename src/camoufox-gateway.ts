@@ -103,8 +103,6 @@ const SearchResultSchema = Type.Object({
   engine: Type.String(),
   ref: Type.Optional(Type.String({ description: "Snapshot ref, valid until the next navigation" })),
   cite: Type.Optional(Type.String({ description: "Display text the page supplied for its own link, shown as-is and never used to attribute one" })),
-  resolved: Type.Optional(Type.Boolean({ description: "True when this call replaced a wrapper with its destination" })),
-  resolveError: Type.Optional(Type.String({ description: "Why a wrapper stayed wrapped" })),
 });
 
 /** The search result as returned. `requested` is deliberately absent: it echoes what was asked, not what came back. */
@@ -248,8 +246,6 @@ function searchResult(args: SearchToolArgs, outcome: ToolOutcome<SearchDetails>)
         engine: result.engine,
         ...(result.ref === undefined ? {} : { ref: result.ref }),
         ...(result.cite === undefined ? {} : { cite: result.cite }),
-        ...(result.resolved === undefined ? {} : { resolved: result.resolved }),
-        ...(result.resolveError === undefined ? {} : { resolveError: result.resolveError }),
       })),
       ...(details.engine === undefined ? {} : { engine: details.engine }),
       tried: structuredTried(details.tried),
