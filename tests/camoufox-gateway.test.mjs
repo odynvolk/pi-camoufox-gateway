@@ -858,6 +858,88 @@ test("a degraded region read reaches structuredContent, not just the prose", asy
   );
 });
 
+test("a degraded content visit keeps its exact code in structuredContent", async (t) => {
+  // `visitError` is declared by the search output schema and copied field by field by `searchResult`,
+  // and `assertDeclaredBy` cannot see an optional key no call ever produced. One consent wall, one
+  // suffix refusal, one readable page — the codes are `read`'s, verbatim, at the registration boundary.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  const query = "structured-degrade";
+  const ok = "https://ok.test/page";
+  const wall = "https://wall.test/page";
+  const pdf = "https://files.test/facts.pdf";
+  const serp = [ok, wall, pdf]
+    .map((url, i) => `- link "S ${i + 1}" [e${i + 2}]:\n  - /url: ${url}\n  - text: snippet ${i + 1}`)
+    .join("\n");
+  withFakeGateway(t, {
+    pageContents: new Map([
+      [await engineResultsUrl("google", query), serp],
+      [ok, `BODY\n${"filler ".repeat(300)}`],
+      [wall, '- main:\n  - heading "Before you continue to Google" [level=1]\n  - text: confirm you are not a robot'],
+      [pdf, "%PDF-1.4 bytes nobody should snapshot"],
+    ]),
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-u4-degraded");
+
+  const search = await byName.camoufox_search.execute("id", { query, content: true }, undefined, undefined, ctx);
+
+  assert.equal(search.isError, undefined, "a degraded visit must not fail the call");
+  assert.equal(typeof search.structuredContent.results[0].content, "string", "the readable result carries its block");
+  assert.equal(search.structuredContent.results[1].visitError.code, "consent_wall");
+  assert.equal(search.structuredContent.results[2].visitError.code, "non_html_resource");
+  assert.equal(search.structuredContent.results[1].content, undefined, "a degraded result carries no block");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "a content search with degraded visits");
+});
+
+test("an aborted content search reaches pi as a failedSearch carrying the aborted code", async (t) => {
+  // The `failure()` frame's coverage for the one code content mode re-throws: a cancel mid-visit must
+  // land as `isError` with the empty search frame and `aborted`, not as a half-visited outcome. The
+  // cancel rides pi's own signal, fired from the first forwarded visit-open note.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  const query = "structured-abort";
+  const urls = ["a", "b", "c"].map((letter) => `https://abort-${letter}.test/page`);
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const serp = urls
+    .map((url, i) => `- link "A ${i + 1}" [e${i + 2}]:\n  - /url: ${url}\n  - text: snippet ${i + 1}`)
+    .join("\n");
+  const fake = withFakeGateway(t, {
+    pageContents: new Map([[await engineResultsUrl("google", query), serp]]),
+    snapshotScripts: new Map(urls.map((url) => [url, [skeleton, `BODY-${url}\n${"filler ".repeat(300)}`]])),
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-u4-abort");
+  const controller = new AbortController();
+  let cancelScheduled = false;
+
+  const search = await byName.camoufox_search.execute(
+    "id",
+    { query, content: true },
+    controller.signal,
+    (update) => {
+      // The first visit-open note: the SERP is already served, the visits have begun.
+      if (!cancelScheduled && /^opening /u.test(update?.content?.[0]?.text ?? "")) {
+        cancelScheduled = true;
+        setTimeout(() => controller.abort(), 30);
+      }
+    },
+    ctx,
+  );
+
+  assert.equal(search.isError, true, "a cancelled call reaches pi as a tool failure");
+  assert.equal(search.structuredContent.error.code, "aborted");
+  assert.deepEqual(search.structuredContent.results, [], "the failedSearch frame, not a half-visited outcome");
+  assert.deepEqual(search.structuredContent.tried, []);
+  assert.equal(search.structuredContent.query, query, "the query a script asked for survives the cancel");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "an aborted camoufox_search");
+
+  // The visits in flight close through their own quiet `finally`; give those DELETEs their turn
+  // before the hooks count. A real leak never clears, so this waits out closes, not missing ones.
+  for (let attempt = 0; attempt < 40 && fake.liveTabs().length > 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(fake.liveTabs(), [], "no tab survived the cancel");
+});
+
 test("a region hit reaches structuredContent, not just the prose", async (t) => {
   // The hit counterpart of the degrade above: `regionApplied` and `regionPageChars` are the fields
   // F2 added, and the registration boundary is where a script reads them.

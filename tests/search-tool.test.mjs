@@ -1206,3 +1206,202 @@ test("the pre-flight refusals fire in decision 11's order, earliest fault first"
 
   assert.equal(fake.state.calls.length, 0, "every stage refused before the gateway was asked for anything");
 });
+
+// --- degradation, abort, and the guard at the visit seam (U4) -------------------
+
+const U4_QUERY = "degrade-mode";
+/** A short consent interstitial: phrase evidence only counts under `INTERSTITIAL_MAX_CHARS`, which the full fixture file exceeds. */
+const U4_CONSENT = '- main:\n  - heading "Before you continue to Google" [level=1]\n  - text: confirm you are not a robot';
+
+/** A SERP over the caller's own result urls, each optionally with the page it serves. */
+async function u4SerpOptions(results, extra = {}, query = U4_QUERY) {
+  const serpUrl = await engineResultsUrl("google", query);
+  const serp = results
+    .map((r, i) => `- link "Degrade ${i + 1}" [e${i + 2}]:\n  - /url: ${r.url}\n  - text: snippet ${i + 1}`)
+    .join("\n");
+  const pages = new Map([[serpUrl, serp]]);
+  for (const r of results) if (r.page !== undefined) pages.set(r.url, r.page);
+  return { pageContents: pages, ...extra };
+}
+
+/** The urls this fake was asked to open, in order. */
+function openedUrls(fake) {
+  return fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").map((c) => c.body.url);
+}
+
+test("content: a walled, a filed, and a hung visit each degrade to their own exact code while the call still answers", async (t) => {
+  // The mixed-outcome acceptance fixture (decision 4): three different failures, three pointer lines
+  // each naming the exact code `read` threw — read's vocabulary verbatim — and two neighbours still
+  // bringing content. A failed visit may not error the call, and may not leak its tab.
+  const ok1 = "https://ok-1.test/page";
+  const wall = "https://wall-1.test/page";
+  const ok2 = "https://ok-2.test/page";
+  const pdf = "https://files.test/report.pdf";
+  const slow = "https://slow.test/page";
+  const { fake, tool, client } = setup(t, await u4SerpOptions(
+    [
+      { url: ok1, page: articleBody(1) },
+      { url: wall, page: U4_CONSENT },
+      { url: ok2, page: articleBody(2) },
+      { url: pdf, page: "%PDF-1.4 bytes nobody should snapshot" },
+      { url: slow, page: articleBody(5) },
+    ],
+    { hangUrls: new Set([slow]), hangForMs: 400, client: { timeoutMs: 120 } },
+  ));
+
+  const out = await tool.search({ query: U4_QUERY, content: true });
+
+  assert.equal(out.results.length, 5, "the call answered with the whole page — three failures degraded, none aborted it");
+  assert.ok(out.results[0].content?.startsWith("BODY-1"), "the neighbours keep their content");
+  assert.ok(out.results[2].content?.startsWith("BODY-2"));
+  assert.equal(out.results[1].visitError?.code, "consent_wall", `expected read's exact wall code, got ${JSON.stringify(out.results[1].visitError)}`);
+  assert.equal(out.results[3].visitError?.code, "non_html_resource", "the suffix refusal, named at the requested url");
+  assert.equal(out.results[4].visitError?.code, "timeout", "the hung open is the deadline's own code, not a made-up one");
+  assert.match(out.results[4].visitError.message, /did not respond within/u, "read's own deadline wording survives into the pointer line");
+
+  // Three pointer lines, each naming its code; two content blocks. The counts are the contract: one
+  // line missing means a failure went silent, one extra means one leaked into the call itself.
+  const notRead = out.text.split("\n").filter((line) => line.includes("[not read:"));
+  assert.equal(notRead.length, 3, `three degraded results, three lines: ${JSON.stringify(notRead)}`);
+  for (const code of ["consent_wall", "non_html_resource", "timeout"]) {
+    assert.ok(notRead.some((line) => line.includes(`[not read: ${code} — `)), `no pointer line names ${code}: ${JSON.stringify(notRead)}`);
+  }
+  assert.equal(out.text.split("\n").filter((line) => line.includes("[content from")).length, 2, "two blocks, not three");
+
+  // A failed visit stays a pointer: the url it never resolved to must not be claimed.
+  assert.equal(out.results[1].url, wall);
+  assert.equal(out.results[3].url, pdf);
+  assert.equal(out.results[4].url, slow);
+  for (const url of [wall, pdf, slow]) {
+    assert.ok(out.text.includes(url), "each degraded pointer still names its own url");
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(fake.liveTabs(), [], "no failed visit left its tab behind");
+  assert.equal(client.openTabCount(), 0);
+});
+
+test("content: a destination that turns out to be a file is refused naming both the requested url and the destination", async (t) => {
+  // Provenance at the refusal seam: `read` words a destination refusal as "<requested> redirects to
+  // <destination>, which is a <suffix>…" — the caller's url and the page's url, never one blamed for
+  // the other. The degraded pointer keeps the requested url; the message carries both.
+  const pdfDest = "https://files.test/landing-page.pdf";
+  const { fake, tool } = setup(t, {
+    ...(await contentSerpFakeOptions(new Map([[pdfDest, `%PDF-1.4\n${"binary-ish filler ".repeat(150)}`]]))),
+    redirectAfterOpen: new Map([[VISITED_DIRECT_2, pdfDest]]),
+  });
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const degraded = out.results[1];
+  assert.equal(degraded.visitError?.code, "non_html_resource");
+  assert.equal(
+    degraded.visitError.message,
+    `${VISITED_DIRECT_2} redirects to ${pdfDest}, which is a pdf, and camoufox_read reads pages, not files`,
+    "read's own destination-refusal wording: the requested url and the destination it redirects to",
+  );
+  assert.equal(degraded.url, VISITED_DIRECT_2, "the refused destination is not adopted — nothing revealed where the wrapper goes");
+  assert.equal(degraded.host, "read-2.test", "and the host stays the wrapper's own");
+  assert.equal(degraded.content, undefined);
+  assert.ok(out.text.includes(`${VISITED_DIRECT_2} redirects to ${pdfDest}`), "the pointer line carries both urls");
+  for (const index of [0, 2, 3, 4]) {
+    assert.notEqual(out.results[index].content, undefined, "the refusal is per-result: the neighbours still bring content");
+  }
+  assert.equal(fake.liveTabs().length, 0, "the tab that jumped to the file is closed");
+});
+
+test("content: a blocked host and an internal address are refused by the guard, and no tab opens at either", async (t) => {
+  // The address guard is inherited by every visit; the codes are net-policy's own — `host_blocked`
+  // for the caller's list, `private_network` for the internal address — and the proof the refusal is
+  // pre-flight is a call log with no navigation at either url.
+  const fine = "https://fine.test/page";
+  const blocked = "https://no-entry.test/page";
+  const internal = "http://169.254.169.254/latest/meta-data/";
+  const { fake, tool } = setup(t, await u4SerpOptions(
+    [{ url: fine, page: articleBody(1) }, { url: blocked }, { url: internal }],
+    { config: { blockedHosts: ["no-entry.test"] } },
+  ));
+
+  const out = await tool.search({ query: U4_QUERY, content: true });
+
+  assert.ok(out.results[0].content?.startsWith("BODY-1"), "the guard costs one result, not the call");
+  assert.equal(out.results[1].visitError?.code, "host_blocked", `blockedHosts is host_blocked, not blocked_url: ${JSON.stringify(out.results[1].visitError)}`);
+  assert.match(out.results[1].visitError.message, /"no-entry\.test" is listed in camoufox blockedHosts/u, "net-policy's own wording");
+  assert.equal(out.results[2].visitError?.code, "private_network", "the internal address is the address rule's own code");
+  assert.match(out.results[2].visitError.message, /"169\.254\.169\.254" is an internal address/u);
+
+  const opened = openedUrls(fake);
+  assert.equal(opened.includes(blocked), false, "the guard refused before the gateway was ever asked to open it");
+  assert.equal(opened.includes(internal), false, "and the same for the internal address");
+  assert.equal(opened.filter((url) => url === fine).length, 1, "the readable page is still visited exactly once");
+  assert.deepEqual(fake.liveTabs(), []);
+});
+
+test("content: a stale SERP serving a dead url degrades that result as navigation_failed and keeps its cache line", async (t) => {
+  // Coherent by construction — the SERP cache holds pointers, so a page taken away since is only
+  // discovered by the visit — pinned anyway: the call succeeds, one result says `navigation_failed`,
+  // and the cache line still admits how many pages it walked.
+  const query = "stale-serp";
+  const alive = "https://still.test/page";
+  const dead = "https://gone.test/page";
+  const { fake, tool } = setup(t, await u4SerpOptions(
+    [{ url: alive, page: articleBody(1) }, { url: dead, page: articleBody(2) }],
+    {},
+    query,
+  ));
+
+  await tool.search({ query });
+  // The page is taken away after the SERP was cached — the stale-SERP case itself, not a fixture
+  // pretending to be one.
+  fake.state.pageContents.set(dead, '- heading "403 Forbidden" [level=1]\n  - text: 403 Forbidden — nothing is here any more');
+
+  const out = await tool.search({ query, content: true });
+
+  assert.equal(out.fromCache, true, "the SERP answered from cache, which is how it came to vouch for a dead url");
+  assert.ok(out.results[0].content?.startsWith("BODY-1"), "the call still answers with content where it could get it");
+  assert.equal(out.results[1].visitError?.code, "navigation_failed", `the visit found the page gone: ${JSON.stringify(out.results[1].visitError)}`);
+  assert.ok(
+    fake.state.calls.some((c) => c.method === "POST" && c.path === "/tabs/open" && c.body.url === dead),
+    "the dead url really was navigated to — the cache line's count must describe visits that happened",
+  );
+  assert.match(out.text, /^\(the results page was served from cache; 2 result\(s\) visited\)$/mu, "the cache line keeps its visited count");
+});
+
+test("content: an abort mid-visit propagates the aborted code, the queued visits never open, and nothing leaks", async (t) => {
+  // `aborted` is the caller-cancel channel: re-thrown, never degraded. The queue's own guard is the
+  // dead signal — `read` refuses to navigate on it — and each in-flight visit closes its tab through
+  // its own quiet close, which must not inherit that signal (the read tool's abort posture, at the pool).
+  const urls = ["a", "b", "c", "d", "e"].map((letter) => `https://abort-${letter}.test/page`);
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const controller = new AbortController();
+  const { fake, tool, client } = setup(t, await u4SerpOptions(
+    urls.map((url) => ({ url })),
+    {
+      snapshotScripts: new Map(urls.map((url) => [url, [skeleton, articleBody(url)]])),
+      config: { read: { settlePollMs: 300 } },
+    },
+  ));
+
+  const running = tool.search({ query: U4_QUERY, content: true, signal: controller.signal }).catch((error) => error);
+  const abortTimer = setTimeout(() => controller.abort(), 60);
+  const error = await running;
+  clearTimeout(abortTimer);
+
+  assert.equal(error.code, "aborted", `the cancel must propagate, not degrade — got ${JSON.stringify(error?.code ?? error)}`);
+  assert.match(error.message, /cancelled while waiting for the page to render/u, "it stopped inside the settle sleep, mid-visit");
+
+  // The three in-flight visits close through their own `finally`; give those quiet DELETEs their turn
+  // before counting. A real leak never clears, so this waits out closes, not missing ones.
+  for (let attempt = 0; attempt < 40 && (fake.liveTabs().length > 0 || client.openTabCount() > 0); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(fake.liveTabs(), [], "no tab survived the cancel");
+  assert.equal(client.openTabCount(), 0, "and the client holds none either — the close did not inherit the dead signal");
+
+  const serpUrl = await engineResultsUrl("google", U4_QUERY);
+  assert.deepEqual(
+    openedUrls(fake),
+    [serpUrl, ...urls.slice(0, 3)],
+    "three tabs at most were ever asked for; the queued two failed fast on the dead signal instead of opening",
+  );
+});
