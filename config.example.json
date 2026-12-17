@@ -14,7 +14,7 @@
     "waitForTimeoutMs": 5000,
     "evaluateTimeoutMs": 5000
   },
-  "search": { "maxResults": 10 },
+  "search": { "maxResults": 10, "defaultPerResultMaxChars": 2000 },
   "blockedHosts": [],
   "network": { "allowPrivateHosts": false },
   "timeoutMs": 30000

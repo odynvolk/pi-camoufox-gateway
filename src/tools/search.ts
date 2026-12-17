@@ -29,7 +29,7 @@ export interface SearchParams {
   resolve?: boolean;
   /** Visit the top results and return their text alongside the pointers. Opt-in: a default would visit pages nobody asked for. */
   content?: boolean;
-  /** Text budget per visited page; capped at `read.maxCharsCeiling`, refused unless a positive integer (U3). */
+  /** Text budget per visited page; defaults to `search.defaultPerResultMaxChars`, capped at `read.maxCharsCeiling`, refused unless a positive integer. */
   perResultMaxChars?: number;
   signal?: AbortSignal;
   /** What the chain — and, in content mode, each visit — is doing right now, for the tool UI. */
@@ -206,13 +206,6 @@ export function formatResults(outcome: {
 
 /** The s.jina.ai shape: content for the top five, pointers for the rest. */
 export const CONTENT_RESULT_LIMIT = 5;
-/**
- * The per-result budget when the caller names none.
- *
- * A literal until U3 swaps in `search.defaultPerResultMaxChars` — one expression, so the swap is the
- * source, not the arithmetic.
- */
-export const DEFAULT_PER_RESULT_MAX_CHARS = 2_000;
 /** Tabs open at once while visiting — the copied pool's own ceiling, as `resolveUrls` kept it. */
 const CONTENT_CONCURRENCY = 3;
 
@@ -293,6 +286,33 @@ export function searchTool(deps: SearchToolDeps) {
         "unsupported",
         `"resolve" is removed — visited results now report their destination automatically,`
           + ` and content: true is the way to ask for more`,
+      );
+    }
+    // The nullish matrix's refusal side, in read's grouping order (decision 11): `null` is absence like
+    // every other nullish argument here, but `"yes"`, `1` and `0` were sent — and truthiness would have
+    // quietly taken the pointer branch on an explicit ask, the same defect `engine: 0` once had.
+    if (params.content !== undefined && params.content !== null && typeof params.content !== "boolean") {
+      throw new GatewayError(
+        "unsupported",
+        `"content" must be true or false, got ${describeArgument(params.content)} — `
+          + "omit it for pointers, pass content: true to visit the top results",
+      );
+    }
+    // The budget the content visit will actually spend, one expression as `wantedChars` is in `read.ts`:
+    // refused pre-flight unless a whole number ≥ 1 (read's `assertMaxCharsUsable` posture — measured on
+    // the effective value, because a hand-built config reaches here without the loader's validator, and
+    // named by whichever source the caller can change). Above the ceiling it is not refused: search
+    // pre-caps below, and that cap is why the ceiling is a cap and not a boundary.
+    const wantedPerResult = params.perResultMaxChars ?? config.search.defaultPerResultMaxChars;
+    if (!(typeof wantedPerResult === "number" && Number.isInteger(wantedPerResult) && wantedPerResult >= 1)) {
+      const askedForParam = params.perResultMaxChars !== undefined;
+      throw new GatewayError(
+        "unsupported",
+        `"${askedForParam ? "perResultMaxChars" : "search.defaultPerResultMaxChars"}`
+          + `" must be a positive integer of characters, got ${describeArgument(wantedPerResult)} — `
+          + (askedForParam
+            ? "omit it for your search.defaultPerResultMaxChars"
+            : 'fix it in your config, or pass "perResultMaxChars"'),
       );
     }
 
@@ -377,12 +397,11 @@ export function searchTool(deps: SearchToolDeps) {
       visited = targets.length;
       // Suppressed at zero: a count of nothing would be a promise of work not coming.
       if (visited > 0) params.onProgress?.(`reading ${visited} result(s)`);
-      const wanted = params.perResultMaxChars ?? DEFAULT_PER_RESULT_MAX_CHARS;
       const ceiling = config.read.maxCharsCeiling;
       // Search pre-caps, so `read`'s own `cappedAt` is unreachable and both disclosures below are
       // search's own strings: a budget cut and a policy cap are different limits with different words.
-      const budget = Math.min(wanted, ceiling);
-      const policyCapped = wanted > ceiling;
+      const budget = Math.min(wantedPerResult, ceiling);
+      const policyCapped = wantedPerResult > ceiling;
       // The cache is heterogeneous by design — `read` casts against the same object `resolve.ts` did.
       const reader = readTool({ client, config, cache: cache as unknown as Cache<unknown>, userId });
 

@@ -326,6 +326,70 @@ test("a default text budget above its own ceiling is refused, naming both keys",
   assert.equal(loadConfig({ configPath: lowered, env: {} }).read.maxCharsCeiling, 8_000);
 });
 
+test("a typo inside the search section is a hard error too", (t) => {
+  // The `cache.serpM` posture extended to the key U3 adds: `SECTION_FIELDS` derives from the defaults,
+  // so the misspelling of the new key has to fail and the known list has to offer the real one.
+  const configPath = withConfigFile(JSON.stringify({ search: { defaultPerResultMaxChar: 100 } }), t);
+
+  assert.throws(
+    () => loadConfig({ configPath, env: {} }),
+    (err) => {
+      assert.match(err.message, /"search\.defaultPerResultMaxChar"/u, "names the section and the key together");
+      assert.match(err.message, /defaultPerResultMaxChars/u, "lists what it meant to accept");
+      return true;
+    },
+  );
+});
+
+test("search.defaultPerResultMaxChars layers over its default like its siblings", (t) => {
+  // The budget content mode spends must live in a config the user can edit: the shipped default is
+  // 2000, a file value survives the merge, the untouched sibling keeps its default, and the
+  // `assertFiniteNumber` posture its siblings use refuses what they refuse.
+  const absent = withConfigFile(undefined, t);
+  assert.equal(loadConfig({ configPath: absent, env: {} }).search.defaultPerResultMaxChars, 2_000, "the plan's 2000 is the shipped default");
+
+  const configured = withConfigFile(JSON.stringify({ search: { defaultPerResultMaxChars: 3_000 } }), t);
+  const config = loadConfig({ configPath: configured, env: {} });
+  assert.equal(config.search.defaultPerResultMaxChars, 3_000, "the file value survives the merge, not shadowed by the default");
+  assert.equal(config.search.maxResults, 10, "the untouched sibling survives");
+
+  const negative = withConfigFile(JSON.stringify({ search: { defaultPerResultMaxChars: -1 } }), t);
+  assert.throws(() => loadConfig({ configPath: negative, env: {} }), /search\.defaultPerResultMaxChars/u, "positive-or-refuse, like the sibling numbers");
+});
+
+test("a search default above the read ceiling is refused, naming both keys", (t) => {
+  // The silent-cap rule `read.defaultMaxChars` has a sibling for: individually valid values that cannot
+  // both be true — a budget every content visit would be capped at, disclosed only as a cap line.
+  const contradictory = withConfigFile(JSON.stringify({ search: { defaultPerResultMaxChars: 50_000 } }), t);
+  assert.throws(
+    () => loadConfig({ configPath: contradictory, env: {} }),
+    (err) => {
+      assert.match(err.message, /search\.defaultPerResultMaxChars/u);
+      assert.match(err.message, /read\.maxCharsCeiling/u, "naming one key is not enough to fix it");
+      assert.match(err.message, /capped/u, "and says why: the silent cap, not the number itself");
+      assert.match(err.message, /Lower "search\.defaultPerResultMaxChars"/u, "a remedy, not just a contradiction");
+      assert.match(err.message, /raise "read\.maxCharsCeiling"/u, "and the other lever, since either fixes it");
+      return true;
+    },
+  );
+
+  // The same rule measured against a non-default ceiling, so it cannot be a check written against the
+  // shipped 40 000 alone.
+  const shrunkCeiling = withConfigFile(JSON.stringify({ read: { maxCharsCeiling: 25_000 }, search: { defaultPerResultMaxChars: 30_000 } }), t);
+  assert.throws(
+    () => loadConfig({ configPath: shrunkCeiling, env: {} }),
+    (err) => {
+      assert.match(err.message, /search\.defaultPerResultMaxChars" \(30000\)/u, "quotes the merged value the reader has to compare");
+      assert.match(err.message, /read\.maxCharsCeiling" \(25000\)/u, "and the ceiling it collided with");
+      return true;
+    },
+  );
+
+  // Refusing the contradiction must not mean refusing a coherent pair.
+  const coherent = withConfigFile(JSON.stringify({ search: { defaultPerResultMaxChars: 50_000 }, read: { maxCharsCeiling: 60_000 } }), t);
+  assert.equal(loadConfig({ configPath: coherent, env: {} }).search.defaultPerResultMaxChars, 50_000);
+});
+
 test("a disabled settle loop imposes no bound on the poll interval", (t) => {
   // `waitForSettleMs: 0` means "never poll", so a long `settlePollMs` is not a contradiction.
   const configPath = withConfigFile(JSON.stringify({ read: { waitForSettleMs: 0, settlePollMs: 5_000 } }), t);
@@ -344,6 +408,9 @@ test("the test config helper refuses what the loader would refuse", () => {
 
   // `apiKey` is valid but has no default, and the sections a test does set have to survive.
   assert.equal(testConfig({ apiKey: "sekret" }).apiKey, "sekret");
+  // The U3 key comes free through the deep merge — and the helper must keep accepting it, or every
+  // budget test that sets it dies on the helper instead of the tool.
+  assert.equal(testConfig({ search: { defaultPerResultMaxChars: 100 } }).search.defaultPerResultMaxChars, 100);
   assert.equal(testConfig({ read: { settlePollMs: 10 } }).read.settlePollMs, 10);
   assert.equal(testConfig({ read: { settlePollMs: 10 } }).read.waitForSettleMs, DEFAULT_CONFIG.read.waitForSettleMs);
 });

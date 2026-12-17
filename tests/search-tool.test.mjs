@@ -1039,3 +1039,170 @@ test("content: a storable wrapper visit also warms the destination's page key, w
   assert.equal(followUp.fromCache, true, "and the follow-up read finds it without navigating");
   assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, opensBefore);
 });
+
+// --- budget validation, the config-sourced default, and the nullish matrix (U3) -------------------
+
+test("a perResultMaxChars that is not a usable count is refused pre-flight, naming the argument", async (t) => {
+  // The `n` posture on the sibling budget: the value is measured on the effective number the visit
+  // spends, and a string that slipped past the schema must not reach `Math.min` — `"1,000"` would come
+  // back as `NaN`, and `NaN` min'd against the ceiling would size the visit with nothing.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  for (const [value, shown] of [
+    ["1,000", '"1,000" \\(string\\)'],
+    [0, "\\b0 \\(number\\)"],
+    [-5, "-5 \\(number\\)"],
+    [2.5, "2\\.5 \\(number\\)"],
+  ]) {
+    const error = await tool.search({ query: CONTENT_QUERY, content: true, perResultMaxChars: value }).catch((e) => e);
+    assert.equal(error.code, "unsupported", `perResultMaxChars: ${JSON.stringify(value)} was served, not refused`);
+    assert.match(error.message, /"perResultMaxChars"/u, "names the argument the caller can change");
+    assert.match(error.message, /positive integer/u, "says what a usable one is");
+    assert.match(error.message, new RegExp(shown, "u"), `printed the way it arrived: "${error.message}"`);
+  }
+
+  // Pre-flight means pre-flight: a pointer call refuses the budget it never spent too, the same way
+  // `read` refuses a `maxChars` nobody asked it to use.
+  const pointer = await tool.search({ query: CONTENT_QUERY, perResultMaxChars: 0 }).catch((e) => e);
+  assert.equal(pointer.code, "unsupported", "the argument is refused, not ignored, whatever the mode");
+  assert.equal(fake.state.calls.length, 0, "the refusal is pre-flight: the gateway was never asked for anything");
+});
+
+test("a broken search.defaultPerResultMaxChars is named as the config key, not as an argument nobody sent", async (t) => {
+  // `read`'s `assertMaxCharsUsable` carries two names and two remedies for the same reason: only one of
+  // the two values is something the caller can change, and a hand-built config reaches the tool without
+  // ever passing the loader's validator.
+  const { fake, tool } = setup(t, {
+    ...(await contentSerpFakeOptions()),
+    config: { search: { defaultPerResultMaxChars: 2.5 } },
+  });
+
+  const error = await tool.search({ query: CONTENT_QUERY, content: true }).catch((e) => e);
+
+  assert.equal(error.code, "unsupported");
+  assert.match(error.message, /search\.defaultPerResultMaxChars/u, "names the setting, which is the thing that can be fixed");
+  assert.match(error.message, /^"search\.defaultPerResultMaxChars" must be/u, "the refusal names the config key, not an argument the call never sent");
+  assert.equal(fake.state.calls.length, 0, "the refusal is pre-flight: the gateway was never asked for anything");
+});
+
+test("content: a perResultMaxChars of ceiling+1 runs, capped, and the cap line is what speaks", async (t) => {
+  // "Above the ceiling" is the region where a validator could mistake a cap for a refusal. The ask is a
+  // usable count, so it runs — and the string that fires is the policy cap, pinned here at the boundary
+  // (the 45 000 case above covers the disclosure, this one covers the refusal boundary).
+  const long = "z".repeat(45_000);
+  const { fake, tool } = setup(t, {
+    ...(await contentSerpFakeOptions(new Map([[DEST_1, long]]))),
+    snapshotLimit: 60_000,
+  });
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true, perResultMaxChars: 40_001 });
+
+  assert.ok(fake.state.calls.length > 0, "an over-ceiling budget is capped, not refused — the call ran");
+  const visited = out.results[0];
+  assert.equal(visited.content.length, 40_000, "the ceiling is what bounded the visit, one char over it or forty-five thousand");
+  assert.equal(visited.contentCappedAt, 40_000, "and it is data as well as prose");
+  assert.match(out.text, /^\[per-result budget capped at the read\.maxCharsCeiling of 40000\]$/mu, "the cap line names the config key and the number that fired");
+  assert.equal(/cut at the per-result budget of/u.test(out.text), false, "a policy cap is not a budget cut");
+});
+
+test("content: the budget comes from search.defaultPerResultMaxChars when the call names none", async (t) => {
+  // U3 swaps the budget's source from a literal to a config key. A test that only pins 2000 cannot tell
+  // the two apart, so this one moves the number and demands the visit moves with it.
+  const long = "w".repeat(5_000);
+  const { tool } = setup(t, {
+    ...(await contentSerpFakeOptions(new Map([[DEST_1, long]]))),
+    config: { search: { defaultPerResultMaxChars: 500 } },
+  });
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.equal(out.results[0].content.length, 500, "the configured default is what the visit spent");
+  assert.match(
+    out.text,
+    /^\[content cut at the per-result budget of 500, 4500 chars more remain\]$/mu,
+    "and the cut line names the configured number, not a literal",
+  );
+});
+
+test("content: false is an explicit no that works, not a refusal", async (t) => {
+  // The nullish matrix's working cell: an explicit no is an answer, not an ask to punish — refusing it
+  // would make the one value a caller typed on purpose cost a retry.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: false });
+
+  assert.ok(out.results.length > 0, "a false content neither refused the call nor navigated anything");
+  for (const result of out.results) {
+    assert.equal(result.content, undefined, "no result was visited, so no result carries a block");
+    assert.equal(result.visitError, undefined, "and nothing was attempted at any of them");
+  }
+  assert.equal(out.content, undefined, "the outcome claims no content mode this call did not run");
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 1, "the SERP tab is the only navigation");
+});
+
+test("content null is the absence it looks like, and runs the pointer search", async (t) => {
+  // The same nullish rule `resolve` and `engine` answer to: `null` is a nullish nothing, which is what
+  // `??`-style absence means repo-wide; the refusals are for values that were actually sent.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: null });
+
+  assert.ok(out.results.length > 0);
+  assert.equal(out.results[0].content, undefined, "absence asks for pointers, not visits");
+  assert.equal(out.content, undefined);
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 1, "the SERP tab is the only navigation");
+});
+
+test("a content that is neither boolean nor nullish is refused, naming the argument", async (t) => {
+  // The refusal side of the nullish matrix. `1` and `0` "work" only under truthiness — which is exactly
+  // how `engine: 0` used to read as "nobody forced an engine" — and `"yes"` is a model formatting a
+  // boolean as prose. An explicit ask gets an answer, not the pointer branch it did not take.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  for (const [value, shown] of [
+    ["yes", '"yes" \\(string\\)'],
+    [0, "\\b0 \\(number\\)"],
+    [1, "\\b1 \\(number\\)"],
+  ]) {
+    const error = await tool.search({ query: CONTENT_QUERY, content: value }).catch((e) => e);
+    assert.equal(error.code, "unsupported", `content: ${JSON.stringify(value)} was served, not refused`);
+    assert.match(error.message, /"content"/u, "names the argument the caller can change");
+    assert.match(error.message, new RegExp(shown, "u"), `printed the way it arrived: "${error.message}"`);
+  }
+
+  assert.equal(fake.state.calls.length, 0, "the refusal is pre-flight: the gateway was never asked for anything");
+});
+
+test("the pre-flight refusals fire in decision 11's order, earliest fault first", async (t) => {
+  // empty query → `n` → `resolve` removed → `content` shape → `perResultMaxChars` shape → engine.
+  // One call carries a fault at every stage, and each answer must be the earliest stage's: a caller
+  // with several mistakes served the advice for a later one is sent to fix something that was never
+  // blocking. Each rung fixes the rung above it.
+  const { fake, tool } = setup(t);
+  const stages = [
+    [/query must not be empty/u, "empty query"],
+    [/whole number of results/u, "n shape"],
+    [/resolve.*removed/us, "resolve removal"],
+    [/"content"/u, "content shape"],
+    [/"perResultMaxChars"/u, "perResultMaxChars shape"],
+    [/unknown engine/u, "engine name"],
+  ];
+  const fixes = [
+    (call) => ({ ...call, query: "camoufox" }),
+    (call) => ({ ...call, n: 3 }),
+    (call) => ({ ...call, resolve: null }),
+    (call) => ({ ...call, content: null }),
+    (call) => ({ ...call, perResultMaxChars: null }),
+  ];
+
+  let call = { query: "   ", n: 2.5, resolve: true, content: "yes", perResultMaxChars: 0, engine: "nope" };
+  for (const [pattern, label] of stages) {
+    const error = await tool.search(call).catch((e) => e);
+    assert.equal(error.code, "unsupported", `${label}: expected a refusal, got a result`);
+    assert.match(error.message, pattern, `${label} did not win its place in the order: "${error.message}"`);
+    const fix = fixes.shift();
+    if (fix) call = fix(call);
+  }
+
+  assert.equal(fake.state.calls.length, 0, "every stage refused before the gateway was asked for anything");
+});
