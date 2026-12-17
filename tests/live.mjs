@@ -33,10 +33,20 @@ test("live: search returns real results", { skip: !live }, async () => {
   assert.ok(outcome.details.results.every((r) => r.url.startsWith("http")));
 });
 
-// TODO(U2, docs/plans/2026-12-17-search-returns-content.md): the `content: true` live case lands with the
-// param itself — a live case written now would only prove that an unknown key is ignored. It must check
-// that `extension.search({ query, content: true })` returns attributed text for the top results, so the
-// live suite cannot rot silently on a param `npm test` cannot see. The retired resolve live case lived here.
+// The live content-mode case the U1 TODO pinned at the retired resolve case's position: a param
+// `npm test` cannot see must not rot silently here either. `n: 2` keeps it two navigations, not ten.
+test("live: content mode returns attributed text for the top results", { skip: !live }, async () => {
+  const outcome = await extension.search({ query: "camoufox anti-detect browser", n: 2, content: true });
+
+  const visited = outcome.details.results.filter((r) => r.content !== undefined);
+  assert.ok(visited.length > 0, "content mode returned no content block at all");
+  assert.ok(visited.length <= 2, "a call asked for two results and may not claim it visited more");
+  for (const result of visited) {
+    assert.ok(result.content.length > 0, `a content block came back empty for ${result.url}`);
+    assert.match(result.url, /^https:\/\//u, "a visited result names the destination its visit landed on");
+    assert.equal(result.resolvable, false, "where the visit went has been revealed, so the flag goes");
+  }
+});
 
 test("live: read is bounded and says so", { skip: !live }, async () => {
   const outcome = await extension.read({ url: "https://github.com/daijro/camoufox" });

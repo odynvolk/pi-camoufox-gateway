@@ -64,6 +64,10 @@ export interface SearchToolArgs {
   n?: number;
   engine?: string;
   resolve?: boolean;
+  /** Visit the top results and return their text — opt-in, the resolve path's successor. */
+  content?: boolean;
+  /** Per-visited-page text budget; capped at `read.maxCharsCeiling`. */
+  perResultMaxChars?: number;
 }
 
 export interface ReadToolArgs {

@@ -211,7 +211,7 @@ test("a shutdown over a context that cannot answer still says so", async () => {
 test("the parameter objects match what README documents", () => {
   const { byName } = registered();
 
-  assert.deepEqual(Object.keys(byName.camoufox_search.parameters.properties).sort(), ["engine", "n", "query", "resolve"]);
+  assert.deepEqual(Object.keys(byName.camoufox_search.parameters.properties).sort(), ["content", "engine", "n", "perResultMaxChars", "query", "resolve"]);
   assert.deepEqual(Object.keys(byName.camoufox_read.parameters.properties).sort(), ["fresh", "maxAgeMs", "maxChars", "offset", "region", "schema", "url", "waitFor"]);
 
   // Making a key optional is a contract change the model cannot see; only `query` and `url` need
@@ -284,9 +284,37 @@ test("descriptions come from the core, not a second copy that can rot", () => {
   assert.equal(byName.camoufox_read.description, READ_DESCRIPTION);
 
   // The model only sees this text, so the choices it has to know about have to be in it.
-  assert.match(byName.camoufox_search.description, /resolve:true/u);
+  // The `/resolve:true/` anchor retired with the param (U1 refused it, U2 built `content`); the
+  // description's own rewrite — teaching the model when to ask for content — lands with U8.
+  assert.match(byName.camoufox_search.description, /titles/u);
   assert.match(byName.camoufox_read.description, /offset/u);
   assert.match(byName.camoufox_read.description, /waitFor/u);
+});
+
+test("content mode's parameters follow the conventions their siblings set", () => {
+  // The two new params join the file's own contract: a numeric param declares the type the guard
+  // actually holds, descriptions name overridable settings instead of quoting numbers a config file
+  // can contradict, and the `resolve` slot — kept only so a stale call reaches the refusal — says in
+  // its own description that it is gone.
+  const search = registered().byName.camoufox_search.parameters.properties;
+
+  assert.equal(search.content.type, "boolean");
+  assert.equal(search.perResultMaxChars.type, "integer", "the guard refuses a fraction, a negative and any string, so the schema may not offer one");
+
+  assert.match(search.content.description, /top 5/u, `"${search.content.description}" does not say how many results get content`);
+
+  assert.match(search.resolve.description, /removed/iu, "the slot says the param is gone, not merely unused");
+  assert.match(search.resolve.description, /content/u, "and points at the replacement from the tool's own contract");
+
+  assert.match(search.perResultMaxChars.description, /1 or more/u, `"${search.perResultMaxChars.description}"`);
+  assert.match(search.perResultMaxChars.description, /unsupported/u, "and says how a refusal is coded");
+  assert.match(search.perResultMaxChars.description, /read\.maxCharsCeiling/u, "the ceiling belongs in the same sentence as the budget it bounds");
+  assert.match(search.perResultMaxChars.description, /search\.defaultPerResultMaxChars/u, "the default is named as a key, not quoted as a number");
+  assert.equal(
+    search.perResultMaxChars.description.includes(String(DEFAULT_CONFIG.read.maxCharsCeiling)),
+    false,
+    `"${search.perResultMaxChars.description}" quotes a number a user's config can contradict`,
+  );
 });
 
 test("the read description tells the model a staleness tolerance is one it can ask for", () => {
@@ -1170,4 +1198,46 @@ test("the age helper switches to seconds from one second up, and rounds up", () 
   // Rounded *up*: a page aged down is a page claimed younger than it is, and the whole point of the
   // sentence is to let the model judge staleness it cannot measure itself.
   assert.equal(describeAge(1_500), "2s");
+});
+
+test("the content fields reach structuredContent, not just the prose", async (t) => {
+  // The `assertDeclaredBy` guard cannot see an optional key no call ever produces, so the five per-result
+  // content fields — block, truncation, cap, thin, and the visit's failure — are produced here, at the
+  // registration boundary that maps `structuredContent` field by field. One SERP drives all five: a long
+  // page over the ceiling, a redirect to a pdf, and a one-frame skeleton.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377", read: { waitForSettleMs: 60, settlePollMs: 20 } });
+  const long = "z".repeat(45_000);
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const wrapper = "https://www.google.com/goto?url=WIRE2";
+  const pdf = "https://files.test/report.pdf";
+  const serp = [
+    '- link "Long one" [e2]:\n  - /url: https://read-1.test/page\n  - text: over the ceiling',
+    `- link "File two" [e3]:\n  - /url: ${wrapper}\n  - text: a pdf wearing a result`,
+    `- link "Thin three" [e4]:\n  - /url: https://thin.test/page\n  - text: never renders`,
+  ].join("\n");
+  withFakeGateway(t, {
+    pageContents: new Map([
+      [await engineResultsUrl("google", "content-wire"), serp],
+      ["https://read-1.test/page", long],
+      [pdf, "a pdf that should never be snapshotted"],
+    ]),
+    snapshotScripts: new Map([["https://thin.test/page", [skeleton]]]),
+    redirects: new Map([[wrapper, pdf]]),
+    snapshotLimit: 60_000,
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-content-wire");
+
+  const search = await byName.camoufox_search.execute("id", { query: "content-wire", content: true, perResultMaxChars: 50_000 }, undefined, undefined, ctx);
+
+  assert.equal(search.isError, undefined, "degradations are per-result, not a failed call");
+  const [capped, degraded, thin] = search.structuredContent.results;
+  assert.equal(capped.content.length, 40_000, "the ceiling bounded the block, and a script can see it");
+  assert.equal(capped.contentCappedAt, 40_000);
+  assert.equal(capped.contentTruncated, true);
+  assert.equal(degraded.content, undefined, "a failed visit brings no block");
+  assert.equal(degraded.visitError.code, "non_html_resource", "and its code is data, not only prose");
+  assert.equal(typeof degraded.visitError.message, "string");
+  assert.equal(thin.contentThin, true, "a skeleton says so to a script as well as to the model");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "a camoufox_search with content");
 });

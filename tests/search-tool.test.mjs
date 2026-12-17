@@ -25,10 +25,14 @@ function setup(t, options = {}) {
     timeoutMs: 2000,
     urlPolicy: urlPolicyFromConfig(config),
     ...(options.client ?? {}),
+    // The client binds its fetch at construction, so a wrapper has to arrive here — replacing
+    // `globalThis.fetch` afterwards would observe nothing.
+    ...(options.wrapFetch ? { fetchImpl: options.wrapFetch(fake.fetch) } : {}),
   });
   const engines = enginesFromConfig(config.engines);
-  const tool = searchTool({ client, engines, config, cache: createCache(), userId: "u1" });
-  return { fake, client, config, engines, tool };
+  const cache = createCache();
+  const tool = searchTool({ client, engines, config, cache, userId: "u1" });
+  return { fake, client, config, engines, tool, cache };
 }
 
 /** A google page wider than one call may return: 12 links, where the tool's ceiling is 10. */
@@ -701,4 +705,337 @@ test("the wait a search reports is the whole chain's, not just the engine that a
     out.settledInMs >= 3 * SEARCH_SETTLE_POLL_MS,
     `${out.settledInMs}ms is under the three re-looks this chain made — a timer that oversleeps can only raise this`,
   );
+});
+
+// --- content mode -------------------------------------------------------------------------------
+
+/**
+ * The content-mode SERP fixture.
+ *
+ * Ten results: ranks 1 and 3 are redirect wrappers the fake lands on distinct destinations, rank 6 is
+ * a wrapper that must stay a raw pointer (it sits past the top five), and every visited page carries
+ * its own identifiable body so a pool that shuffled answers would be caught saying so. Each page is
+ * over `read.settleMinChars` on purpose: an accidentally-thin fixture would not be stored, and the
+ * cache-twin cases would then be testing nothing.
+ */
+const CONTENT_QUERY = "content-mode";
+const VISITED_WRAPPED_1 = "https://www.google.com/goto?url=CV1";
+const DEST_1 = "https://done-1.test/page";
+const VISITED_DIRECT_2 = "https://read-2.test/page";
+const VISITED_WRAPPED_3 = "https://www.google.com/goto?url=CV3";
+const DEST_3 = "https://done-3.test/page";
+const VISITED_DIRECT_4 = "https://read-4.test/page";
+const VISITED_DIRECT_5 = "https://read-5.test/page";
+const POINTER_WRAPPER_6 = "https://www.google.com/goto?url=CP6";
+const CONTENT_VISITED_URLS = [VISITED_WRAPPED_1, VISITED_DIRECT_2, VISITED_WRAPPED_3, VISITED_DIRECT_4, VISITED_DIRECT_5];
+const CONTENT_POINTER_URLS = [POINTER_WRAPPER_6, "https://rest-7.test/page", "https://rest-8.test/page", "https://rest-9.test/page", "https://rest-10.test/page"];
+
+/** A rendered page (past `settleMinChars`) whose first line names which result it belongs to. */
+function articleBody(label) {
+  return `BODY-${label}\n${"filler ".repeat(300)}`;
+}
+
+function contentSerpPage() {
+  return [...CONTENT_VISITED_URLS, ...CONTENT_POINTER_URLS]
+    .map((url, index) => `- link "Tall ${index + 1}" [e${index + 2}]:\n  - /url: ${url}\n  - text: snippet ${index + 1}`)
+    .join("\n");
+}
+
+/** Fake options that serve the fixture SERP and a distinct page per visited url. */
+async function contentSerpFakeOptions(extraPages = new Map(), extraRedirects = new Map()) {
+  const serpUrl = await engineResultsUrl("google", CONTENT_QUERY);
+  return {
+    pageContents: new Map([
+      [serpUrl, contentSerpPage()],
+      [DEST_1, articleBody(1)],
+      [VISITED_DIRECT_2, articleBody(2)],
+      [DEST_3, articleBody(3)],
+      [VISITED_DIRECT_4, articleBody(4)],
+      [VISITED_DIRECT_5, articleBody(5)],
+      ...extraPages,
+    ]),
+    redirects: new Map([
+      [VISITED_WRAPPED_1, DEST_1],
+      [VISITED_WRAPPED_3, DEST_3],
+      ...extraRedirects,
+    ]),
+  };
+}
+
+test("content: true visits exactly the top five, and the call log proves it", async (t) => {
+  // The s.jina.ai shape from the plan: one call answers with content for `min(n, 5)` and pointers for
+  // the rest. The call log is the assertion — a content block that cost no navigation is a block from
+  // the cache, and results 6–10 must not have been opened at all.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const opened = fake.state.calls
+    .filter((c) => c.method === "POST" && c.path === "/tabs/open")
+    .map((c) => c.body.url);
+  const serpUrl = await engineResultsUrl("google", CONTENT_QUERY);
+  assert.deepEqual(
+    opened,
+    [serpUrl, ...CONTENT_VISITED_URLS],
+    "the SERP tab plus exactly the top five — no more navigations, no fewer",
+  );
+  assert.equal(out.results.length, 10);
+  for (const [index, result] of out.results.entries()) {
+    if (index < 5) {
+      assert.ok(typeof result.content === "string" && result.content.length > 0, `result ${index + 1} promised content and brought nothing`);
+    } else {
+      assert.equal(result.content, undefined, `result ${index + 1} is a pointer and must stay one`);
+      assert.equal(result.visitError, undefined, "and nothing was attempted at it, so nothing failed at it either");
+    }
+  }
+});
+
+test("content: the pool keeps rank order, each block speaks for its own page, and three is the widest it runs", async (t) => {
+  // The copied `mapWithConcurrency` answers by index, not by completion; uniform open latency is what
+  // makes completion order differ from rank order, so a push-ordered pool would misattribute bodies.
+  // The in-flight ceiling is the copied pool's own promise — three tabs, whatever the page count.
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const { fake, tool } = setup(t, {
+    ...(await contentSerpFakeOptions()),
+    openLatencyMs: 30,
+    wrapFetch: (original) => async (url, init) => {
+      const opening = init?.method === "POST" && String(url).includes("/tabs/open");
+      if (opening) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        return await original(url, init);
+      } finally {
+        if (opening) inFlight -= 1;
+      }
+    },
+  });
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.deepEqual(
+    out.results.map((r) => r.title),
+    Array.from({ length: 10 }, (_unused, index) => `Tall ${index + 1}`),
+    "rank order is the SERP's, whatever order the visits finished in",
+  );
+  for (const [index, result] of out.results.slice(0, 5).entries()) {
+    assert.ok(result.content.startsWith(`BODY-${index + 1}`), `result ${index + 1} carries ${JSON.stringify(result.content.slice(0, 12))} — a body from another rank`);
+  }
+  assert.equal(maxInFlight, 3, `${maxInFlight} tabs were open at once; the copied pool promised three`);
+});
+
+test("content: a visited wrapper reports its destination, the host read off that destination, and stops being flagged unresolved", async (t) => {
+  // The provenance rule: content names the destination, never the wrapper — url, host and `resolvable`
+  // move together or not at all. The pointer past the top five keeps its wrapper raw.
+  const { tool } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const visited = out.results[0];
+  assert.equal(visited.url, DEST_1, "the result shows the destination the visit landed on");
+  assert.equal(visited.host, "done-1.test", "and the host was recomputed off that url, not kept from the wrapper");
+  assert.equal(visited.resolvable, false, "where it goes has been revealed, so the flag goes");
+  assert.ok(out.text.includes(DEST_1), "the content block names the destination");
+  assert.equal(out.text.includes(VISITED_WRAPPED_1), false, "and the wrapper never appears for a visited result");
+  assert.equal(out.results[2].url, DEST_3);
+  assert.equal(out.results[2].host, "done-3.test");
+  assert.equal(out.results[2].resolvable, false);
+
+  const pointer = out.results[5];
+  assert.equal(pointer.url, POINTER_WRAPPER_6, "a pointer keeps the wrapper it was served");
+  assert.equal(pointer.resolvable, true, "and still says only navigating will reveal where it goes");
+  assert.equal(pointer.host, "google.com", "the wrapper's own host, because nothing moved");
+  const urlLine = out.text.split("\n").find((line) => line.includes(POINTER_WRAPPER_6));
+  assert.ok(urlLine.endsWith("[url unresolved]"), `the pointer marker stays on pointers: ${JSON.stringify(urlLine)}`);
+});
+
+test("content: a warmed second search answers its visits from the page cache and still writes destination, host and resolvable together", async (t) => {
+  // The cache-hit twin (review H4): a second content search answers the SERP and every visit from
+  // caches, which is exactly the branch where the old resolve path printed the wrapper's host. The
+  // zero-new-opens count is the proof the answers came from the cache and not from new navigations.
+  const { fake, tool } = setup(t, await contentSerpFakeOptions());
+
+  await tool.search({ query: CONTENT_QUERY, content: true });
+  const opensAfterWarm = fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length;
+
+  const second = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.equal(
+    fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length,
+    opensAfterWarm,
+    "the SERP and all five pages were already held — a second navigation here and this tests the wrong branch",
+  );
+  assert.equal(second.fromCache, true);
+  assert.equal(second.results[0].url, DEST_1, "the cached answer is still credited to the destination");
+  assert.equal(second.results[0].host, "done-1.test", "the host is read off the url being shown, again");
+  assert.equal(second.results[0].resolvable, false, "and a page that was revealed once is not un-revealed by being cached");
+  assert.equal(second.results[2].url, DEST_3);
+  assert.equal(second.results[2].host, "done-3.test");
+  assert.equal(second.results[2].resolvable, false);
+});
+
+test("content: a degraded visit leaves url, host and resolvable alone and names the code its read threw", async (t) => {
+  // The degraded twin of the derived-field rule: nothing revealed where the wrapper goes, so all three
+  // location fields stay the pointer's own, and the reason is the exact code `read` speaks.
+  const pdf = "https://files.test/report.pdf";
+  const { fake, tool } = setup(t, await contentSerpFakeOptions(
+    new Map([[pdf, "a pdf that should never be snapshotted"]]),
+    new Map([[VISITED_WRAPPED_1, pdf]]),
+  ));
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const degraded = out.results[0];
+  assert.equal(degraded.url, VISITED_WRAPPED_1, "the visit never got a destination, so the url stays the wrapper");
+  assert.equal(degraded.host, "google.com", "and the host stays the wrapper's");
+  assert.equal(degraded.resolvable, true, "and it is still a wrapper");
+  assert.equal(degraded.content, undefined, "a failed visit prints no content block");
+  assert.equal(degraded.visitError?.code, "non_html_resource", `expected the exact read code, got ${JSON.stringify(degraded.visitError)}`);
+  assert.match(out.text, /\[not read: non_html_resource —/u, "and the model is told which code degraded it");
+  assert.notEqual(out.results[1].content, undefined, "the failure is per-result: its neighbours still bring content");
+  assert.equal(fake.liveTabs().length, 0, "and the tab the refused open made is closed");
+});
+
+test("content: the budget cut names the number that cut it and how many chars remain", async (t) => {
+  // Both disclosures are search's own strings, pinned apart. Search pre-caps at `read.maxCharsCeiling`,
+  // so `read`'s own `cappedAt` is unreachable here — which is exactly why neither string may be read's.
+  const long = "x".repeat(5_000);
+  const { tool } = setup(t, await contentSerpFakeOptions(new Map([[DEST_1, long]])));
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const visited = out.results[0];
+  assert.equal(visited.content.length, 2_000, "the default per-result budget is 2000");
+  assert.equal(visited.contentTruncated, true);
+  assert.equal(visited.contentCappedAt, undefined, "the ceiling never fired, so it may not be claimed");
+  assert.match(
+    out.text,
+    /^\[content cut at the per-result budget of 2000, 3000 chars more remain\]$/mu,
+    "the cut line names the budget that cut and what is left",
+  );
+  assert.equal(/per-result budget capped/u.test(out.text), false, "a budget cut is not a policy cap");
+});
+
+test("content: a budget above read.maxCharsCeiling is capped, and the cap names the ceiling", async (t) => {
+  // The other string, on its own: when the ask was over the ceiling, the limit that fired is the
+  // ceiling's, so the cap line speaks and the budget-cut line does not.
+  const long = "y".repeat(45_000);
+  const { tool } = setup(t, { ...(await contentSerpFakeOptions(new Map([[DEST_1, long]]))), snapshotLimit: 60_000 });
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true, perResultMaxChars: 45_000 });
+
+  const visited = out.results[0];
+  assert.equal(visited.content.length, 40_000, "the ceiling is what bounded the visit");
+  assert.equal(visited.contentCappedAt, 40_000, "and it is data as well as prose");
+  assert.equal(visited.contentTruncated, true);
+  assert.match(
+    out.text,
+    /^\[per-result budget capped at the read\.maxCharsCeiling of 40000\]$/mu,
+    "the cap line names the config key and the number that fired",
+  );
+  assert.equal(/cut at the per-result budget of/u.test(out.text), false, "a policy cap is not a budget cut");
+});
+
+test("content: a page that never rose above a skeleton says so in its block, and is stored nowhere", async (t) => {
+  // Review M: a thin visit is returned but never silent and never cached. The note reuses `read`'s
+  // thin wording, built from the outcome's own numbers.
+  const thinUrl = "https://thin.test/page";
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const serpUrl = await engineResultsUrl("google", "thin-mode");
+  const { fake, tool, cache } = setup(t, {
+    pageContents: new Map([[serpUrl, `- link "Thin one" [e2]:\n  - /url: ${thinUrl}\n  - text: the skeleton page`]]),
+    snapshotScripts: new Map([[thinUrl, [skeleton]]]),
+    config: { read: { waitForSettleMs: 60, settlePollMs: 20 } },
+  });
+
+  const out = await tool.search({ query: "thin-mode", content: true });
+
+  assert.equal(fake.state.calls.some((c) => c.method === "POST" && c.path === "/tabs/open" && c.body.url === thinUrl), true, "the thin page was visited, so it owes a disclosure");
+  const visited = out.results[0];
+  assert.equal(visited.content, skeleton, "the skeleton is still what came back, returned honestly");
+  assert.equal(visited.contentThin, true, "and it is flagged as such to a script too");
+  assert.match(out.text, /^\[page was still only \d+ chars — it stopped growing there, so it is thin rather than unfinished\]$/mu, "`read`'s thin wording, from the visit's own numbers");
+  assert.equal(cache.peek(`read:${new URL(thinUrl).href}:0:full`), undefined, "a skeleton is not a page to serve twice, under any key");
+});
+
+test("content mode says the results page was cached, and how many it still visited", async (t) => {
+  // Decision 8: a cached SERP never means the visits were free — in content mode the cache line says
+  // what it means, including how many pages it still walked.
+  const { tool } = setup(t, await contentSerpFakeOptions());
+
+  await tool.search({ query: CONTENT_QUERY, content: true });
+  const content = await tool.search({ query: CONTENT_QUERY, content: true });
+  await tool.search({ query: "camoufox" });
+  const pointers = await tool.search({ query: "camoufox" });
+
+  assert.match(content.text, /^\(the results page was served from cache; 5 result\(s\) visited\)$/mu, "the scoped cache line");
+  assert.equal(/^\(served from cache\)$/mu.test(content.text), false, "and not the pointer path's line, which claims more than it knows");
+  assert.match(pointers.text, /^\(served from cache\)$/mu, "the pointer search keeps its own line");
+});
+
+test("content mode leads with one aggregate note and forwards each visit's own", async (t) => {
+  // Decision 9: `reading N result(s)` leads, then each read's opening/still-rendering notes forward,
+  // so a multi-second visit does not go silent — the retired "resolving N url(s)" posture.
+  const { tool } = setup(t, await contentSerpFakeOptions());
+  const notes = [];
+
+  await tool.search({ query: CONTENT_QUERY, content: true, onProgress: (note) => notes.push(note) });
+
+  // The aggregate leads the visits, which is what a caller watching the UI needs; the chain's own
+  // "searching …" notes precede it because content is fetched after the SERP decision.
+  const lead = notes.indexOf("reading 5 result(s)");
+  assert.ok(lead >= 0, `no aggregate note in ${JSON.stringify(notes.slice(0, 3))}`);
+  const firstOpening = notes.findIndex((note) => /^opening /u.test(note));
+  assert.ok(firstOpening > lead, `the aggregate must lead the visits: ${JSON.stringify(notes.slice(0, 3))}`);
+  for (const url of CONTENT_VISITED_URLS) {
+    assert.ok(notes.includes(`opening ${url}`), `no forwarded open note for ${url} in ${JSON.stringify(notes)}`);
+  }
+
+  const plain = [];
+  await tool.search({ query: CONTENT_QUERY, onProgress: (note) => plain.push(note) });
+  assert.equal(plain.some((note) => /reading/u.test(note)), false, "a pointer search promises no reading it will not do");
+});
+
+test("content mode on zero results promises no reading of nothing", async (t) => {
+  // The suppressed-at-zero posture, pinned through the one reachable zero: a cached SERP carrying no
+  // results. The aggregate count is a promise of work, and there is none coming.
+  const { fake, tool, cache } = setup(t);
+  cache.set(`search:${"zero-mode"}:google>duckduckgo:raw`, {
+    query: "zero-mode",
+    engine: "google",
+    results: [],
+    tried: [{ engine: "google", code: "ok", message: "served" }],
+  });
+  const notes = [];
+
+  const out = await tool.search({ query: "zero-mode", content: true, onProgress: (note) => notes.push(note) });
+
+  assert.equal(out.results.length, 0, "the fixture really is a zero-result answer");
+  assert.equal(notes.some((note) => /reading/u.test(note)), false, `"a count of nothing would be a promise of work not coming": ${JSON.stringify(notes)}`);
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, 0, "and nothing was opened for it");
+});
+
+test("content: a storable wrapper visit also warms the destination's page key, with the whole page under it", async (t) => {
+  // Decision 6: `pageCacheKey` keys on the requested url, so a wrapper visit would miss the model's
+  // natural follow-up `read(destination)`. Search adds the destination-key twin of read's own write —
+  // the exact value read stored, not a window of the content block dressed up as a page.
+  const long = `BODY-1\n${"x".repeat(5_000)}`;
+  const { fake, tool, client, config, cache } = setup(t, await contentSerpFakeOptions(new Map([[DEST_1, long]])));
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.equal(out.results[0].content.length, 2_000, "the block is budgeted");
+  const warm = cache.peek(`read:${new URL(DEST_1).href}:0:full`);
+  assert.ok(warm, "the destination key carries the page a follow-up read will want");
+  assert.equal(warm.value.url, DEST_1, "the stored destination, as read's own hit branch consumes it");
+  assert.equal(warm.value.text.length, long.length, "the whole page, not the 2000-char window — the value is read's own, mirrored");
+  assert.equal(warm.value.totalChars, long.length);
+
+  const read = readTool({ client, config, cache, userId: "u1" });
+  const opensBefore = fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length;
+  const followUp = await read.read({ url: DEST_1 });
+  assert.equal(followUp.fromCache, true, "and the follow-up read finds it without navigating");
+  assert.equal(fake.state.calls.filter((c) => c.method === "POST" && c.path === "/tabs/open").length, opensBefore);
 });

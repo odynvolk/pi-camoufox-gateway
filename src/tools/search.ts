@@ -7,9 +7,11 @@ import { ENGINE_NAMES, isEngineName, MAX_SEARCH_RESULTS, type CamoufoxConfig } f
 import { describeArgument, GatewayError } from "../errors.ts";
 import { searchWithFallback, type TriedStep } from "../engines/chain.ts";
 import type { Engine } from "../engines/types.ts";
-import type { GatewayClient } from "../gateway.ts";
+import type { GatewayClient, SnapshotResult } from "../gateway.ts";
 import type { SearchResult } from "../snapshot.ts";
+import { resultHost } from "../snapshot.ts";
 import type { Cache } from "../cache.ts";
+import { readTool, type ReadOutcome } from "./read.ts";
 
 export interface SearchToolDeps {
   client: GatewayClient;
@@ -25,18 +27,45 @@ export interface SearchParams {
   engine?: string;
   /** Kept only as the refusal's read: any value here is the removed resolve path being asked for. */
   resolve?: boolean;
+  /** Visit the top results and return their text alongside the pointers. Opt-in: a default would visit pages nobody asked for. */
+  content?: boolean;
+  /** Text budget per visited page; capped at `read.maxCharsCeiling`, refused unless a positive integer (U3). */
+  perResultMaxChars?: number;
   signal?: AbortSignal;
-  /** What the chain is doing right now, for the tool UI. */
+  /** What the chain — and, in content mode, each visit — is doing right now, for the tool UI. */
   onProgress?: (note: string) => void;
 }
 
-/** What goes into the cache: the facts, no rendering, and no cost — see `settledInMs`. */
+/** What goes into the cache: the facts, no rendering, and no cost — see `settledInMs`. Never holds content: visits happen after the SERP cache decision. */
 export type CachedSearch = Omit<SearchOutcome, "text" | "clampedTo" | "shortBy" | "pageCarried" | "fromCache" | "settledInMs">;
+
+/**
+ * A result as this tool reports it: the parsed pointer, plus what a content visit learned.
+ *
+ * `url`/`host`/`resolvable` are written in one statement wherever a destination is in hand — the
+ * derived-field rule the resolve path once broke. `contentNotes` is model-facing prose computed at
+ * fetch time; it is deliberately not in the output schema, which carries the structured twins
+ * (`contentTruncated`, `contentCappedAt`, `contentThin`) instead.
+ */
+export interface SearchedResult extends SearchResult {
+  /** The visited page's text, attributed to the `url` this result now shows. */
+  content?: string;
+  /** The per-result budget cut the page. */
+  contentTruncated?: boolean;
+  /** `read.maxCharsCeiling`, when it — not the budget — is what bounded the visit. */
+  contentCappedAt?: number;
+  /** The page never rose above a skeleton. */
+  contentThin?: boolean;
+  /** The visit failed; the result stayed a pointer. Read's vocabulary, no new codes. */
+  visitError?: { code: string; message: string };
+  /** Bracketed disclosure lines for the model, computed once at fetch time. */
+  contentNotes?: string[];
+}
 
 export interface SearchOutcome {
   query: string;
   engine: string;
-  results: SearchResult[];
+  results: SearchedResult[];
   tried: TriedStep[];
   /**
    * What the caller asked for, kept so the output can admit when it got fewer.
@@ -64,6 +93,10 @@ export interface SearchOutcome {
    */
   settledInMs?: number;
   fromCache?: boolean;
+  /** Set in content mode: this call visited results rather than only pointing at them. */
+  content?: true;
+  /** How many results content mode visited — the number the cache line may claim, and no more. */
+  visited?: number;
   text: string;
 }
 
@@ -92,7 +125,7 @@ function engineLabel(result: SearchResult): string {
 export function formatResults(outcome: {
   query: string;
   engine: string;
-  results: SearchResult[];
+  results: SearchedResult[];
   tried: TriedStep[];
   /** What the caller asked for, kept so the output can admit when it got fewer. */
   requested?: number;
@@ -101,6 +134,7 @@ export function formatResults(outcome: {
   pageCarried?: number;
   settledInMs?: number;
   fromCache?: boolean;
+  visited?: number;
 }): string {
   const lines: string[] = [];
   // Name the engine we selected, on every success: "google served this" and "duckduckgo served this
@@ -118,6 +152,15 @@ export function formatResults(outcome: {
   outcome.results.forEach((result, index) => {
     const suffix = result.resolvable === true ? " [url unresolved]" : "";
     lines.push(`${index + 1}. ${result.title}\n   ${result.url}${suffix}\n   ${engineLabel(result)}${result.snippet ? ` — ${result.snippet}` : ""}`);
+    // A visited result prints its block under the pointer lines, attributed to the destination the
+    // url line already shows; a failed visit prints the code its own read threw and stays a pointer.
+    if (result.visitError) {
+      lines.push(`   [not read: ${result.visitError.code} — ${result.visitError.message}]`);
+    } else if (result.content !== undefined) {
+      lines.push(`   [content from ${result.url}]`);
+      lines.push(result.content);
+      for (const note of result.contentNotes ?? []) lines.push(note);
+    }
   });
   if (outcome.clampedTo !== undefined) {
     // Only the two bounds in `run` set this field, so the line may name no engine — what a page happened
@@ -148,8 +191,74 @@ export function formatResults(outcome: {
   // follows, because the budget is a constant this tool does not expose — a bigger one is not a lever
   // the caller has.
   if (outcome.settledInMs !== undefined) lines.push(`(waited ${outcome.settledInMs}ms for the page to render)`);
-  if (outcome.fromCache) lines.push("(served from cache)");
+  // The SERP being cached never means the visits were free: in content mode the line says which page
+  // was cached and how many results it still walked. No age claim anywhere — a shared hit cannot vouch
+  // for when its pages were fetched (the honest age story is the follow-up read's `fromCache` line).
+  if (outcome.fromCache) {
+    lines.push(
+      outcome.visited === undefined
+        ? "(served from cache)"
+        : `(the results page was served from cache; ${outcome.visited} result(s) visited)`,
+    );
+  }
   return lines.join("\n");
+}
+
+/** The s.jina.ai shape: content for the top five, pointers for the rest. */
+export const CONTENT_RESULT_LIMIT = 5;
+/**
+ * The per-result budget when the caller names none.
+ *
+ * A literal until U3 swaps in `search.defaultPerResultMaxChars` — one expression, so the swap is the
+ * source, not the arithmetic.
+ */
+export const DEFAULT_PER_RESULT_MAX_CHARS = 2_000;
+/** Tabs open at once while visiting — the copied pool's own ceiling, as `resolveUrls` kept it. */
+const CONTENT_CONCURRENCY = 3;
+
+/**
+ * Bounded-concurrency map, answers kept at the index they were asked from.
+ *
+ * Copied from `resolve.ts`'s `mapWithConcurrency` (decision 10: the pool moves, that file dies).
+ * Deadline-free on purpose: `read` carries its own budgets, so a second deadline would only compete
+ * with them.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      const item = items[index];
+      if (item === undefined) return;
+      results[index] = await worker(item, index);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
+}
+
+/**
+ * `read`'s page-key posture for the window a content visit takes — offset 0, unscoped.
+ *
+ * Spelled here rather than imported because `read.ts` keeps `pageCacheKey` private; the shape is the
+ * contract (see that file's notes on why the fragment survives). U6's contract suite is what refuses
+ * the two drifting apart.
+ */
+function pageKey(url: string): string {
+  return `read:${new URL(url).href}:0:full`;
+}
+
+/** `read`'s `pageChars` measure — whole page, not this call's window. */
+function pageChars(page: { totalChars?: number; text?: string }): number {
+  return typeof page.totalChars === "number" && page.totalChars > 0 ? page.totalChars : (page.text ?? "").length;
 }
 
 export function searchTool(deps: SearchToolDeps) {
@@ -258,6 +367,104 @@ export function searchTool(deps: SearchToolDeps) {
     // What will be shown: the outcome slices, the cache never does.
     const visible = outcome.results.slice(0, clamped);
 
+    // Content mode: visits run after the SERP cache decision and only over the visible slice — the
+    // resolve path's posture. The SERP cache above stays pointer-only: what a visit learned rides the
+    // outcome, never the cached page.
+    let results: SearchedResult[] = visible;
+    let visited: number | undefined;
+    if (params.content === true) {
+      const targets = visible.slice(0, CONTENT_RESULT_LIMIT);
+      visited = targets.length;
+      // Suppressed at zero: a count of nothing would be a promise of work not coming.
+      if (visited > 0) params.onProgress?.(`reading ${visited} result(s)`);
+      const wanted = params.perResultMaxChars ?? DEFAULT_PER_RESULT_MAX_CHARS;
+      const ceiling = config.read.maxCharsCeiling;
+      // Search pre-caps, so `read`'s own `cappedAt` is unreachable and both disclosures below are
+      // search's own strings: a budget cut and a policy cap are different limits with different words.
+      const budget = Math.min(wanted, ceiling);
+      const policyCapped = wanted > ceiling;
+      // The cache is heterogeneous by design — `read` casts against the same object `resolve.ts` did.
+      const reader = readTool({ client, config, cache: cache as unknown as Cache<unknown>, userId });
+
+      /**
+       * The destination-key warm (decision 6): `pageCacheKey` keys on the requested url, so a wrapper
+       * visit would miss the model's natural follow-up `read(destination)`. `read` stores the
+       * requested-key entry itself; search adds only the destination-key twin of that same value —
+       * no derived fields dressed in from the visit outcome. The entry's existence is `read`'s own
+       * `storable` verdict (thin and url-less pages are never stored), re-checked against that bar so
+       * a stale entry cannot smuggle a skeleton under the new key.
+       */
+      function warmDestination(requested: string, destination: string): void {
+        const requestedKey = pageKey(requested);
+        const destinationKey = pageKey(destination);
+        if (requestedKey === destinationKey) return;
+        // `peek` dates what it returns; the page is the entry's value — the same object `read`'s
+        // produce closure stored and its cache-hit branch replays, untouched.
+        const stored = cache.peek(requestedKey)?.value as unknown as SnapshotResult | undefined;
+        if (!stored?.url) return;
+        if (pageChars(stored) < config.read.settleMinChars) return;
+        cache.set(destinationKey, stored as unknown as CachedSearch, config.cache.pageMs);
+      }
+
+      /** One visit, answered: the three location fields and the block are written in one statement. */
+      function answered(result: SearchedResult, visit: ReadOutcome): SearchedResult {
+        warmDestination(result.url, visit.url);
+        const notes: string[] = [];
+        if (policyCapped && (visit.truncated || visit.hasMore)) {
+          notes.push(`[per-result budget capped at the read.maxCharsCeiling of ${ceiling}]`);
+        } else if (visit.truncated) {
+          notes.push(`[content cut at the per-result budget of ${budget}, ${visit.totalChars - visit.text.length} chars more remain]`);
+        }
+        const chars = pageChars(visit);
+        // The `storable`-equivalent judgement, made on the visit's own numbers: a skeleton is returned
+        // but never silent, and the note is `read`'s thin wording.
+        const isThin = chars < config.read.settleMinChars;
+        if (isThin) {
+          notes.push(`[page was still only ${chars} chars — it stopped growing there, so it is thin rather than unfinished]`);
+        }
+        const block = {
+          content: visit.text,
+          contentTruncated: visit.truncated,
+          ...(policyCapped && (visit.truncated || visit.hasMore) ? { contentCappedAt: ceiling } : {}),
+          ...(isThin ? { contentThin: true as const } : {}),
+          ...(notes.length > 0 ? { contentNotes: notes } : {}),
+        };
+        if (visit.fromCache) {
+          // The cache-hit twin (review H4): a page answered from another reader's cache is no less a
+          // revealed destination — same single-statement write, or the cached branch drifts back to
+          // printing the wrapper's host, which is where the C.4 defect lived.
+          return { ...result, url: visit.url, host: resultHost(visit.url), resolvable: false, ...block };
+        }
+        // The fresh-open branch: wherever the url is replaced, the host is recomputed off the new one
+        // in the same statement, and `resolvable` — "still a wrapper" — goes with it.
+        return { ...result, url: visit.url, host: resultHost(visit.url), resolvable: false, ...block };
+      }
+
+      async function readVisit(result: SearchedResult): Promise<SearchedResult> {
+        try {
+          // No read knobs cross: the visit passes only what the plan lets it pass (decision 7), so
+          // every visit is cache-eligible and `key` is always defined inside `read`.
+          const visit = await reader.read({
+            url: result.url,
+            maxChars: budget,
+            signal: params.signal,
+            ...(params.onProgress ? { onProgress: (note: string) => params.onProgress?.(note) } : {}),
+          });
+          return answered(result, visit);
+        } catch (error) {
+          // `aborted` is the caller-cancel channel and propagates; every other code degrades this one
+          // result to its pointer line plus the exact code `read` threw — read's vocabulary, verbatim.
+          if (error instanceof GatewayError && error.code === "aborted") throw error;
+          const gatewayError = error instanceof GatewayError ? error : new GatewayError("internal_error", String(error));
+          // The degraded twin writes no location field: nothing revealed where the wrapper goes.
+          return { ...result, visitError: { code: gatewayError.code, message: gatewayError.message } };
+        }
+      }
+
+      const visitedResults = await mapWithConcurrency(targets, CONTENT_CONCURRENCY, readVisit);
+      results = [...visitedResults, ...visible.slice(targets.length)];
+    }
+
     // Two different surprises, and they need different words: the tool's own ceiling is a number, but a
     // clean page can also simply have fewer results than we asked for — or more, which is the case that
     // used to go unmentioned.
@@ -265,13 +472,14 @@ export function searchTool(deps: SearchToolDeps) {
     const pageCarried = outcome.results.length > visible.length ? outcome.results.length : undefined;
     const shaped = {
       ...outcome,
-      results: visible,
+      results,
       requested,
       ...(clampedTo ? { clampedTo } : {}),
       ...(visible.length < Math.min(requested, clamped) ? { shortBy: Math.min(requested, clamped) - visible.length } : {}),
       ...(pageCarried === undefined ? {} : { pageCarried }),
       ...(settledInMs > 0 ? { settledInMs } : {}),
       ...(fromCache ? { fromCache: true } : {}),
+      ...(visited === undefined ? {} : { content: true as const, visited }),
     };
     return { ...shaped, text: formatResults(shaped) };
   }
