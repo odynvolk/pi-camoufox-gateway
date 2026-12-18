@@ -46,19 +46,21 @@ Canonical vocabulary for this repo. Not a spec — see `docs/brainstorms/` and `
   Ownership is decided on labels, not on a suffix pattern: a suffix regex admits dots, which is how
   `www.google.com.evil.test` was once Google's page. A **result's** host is ours too, never the page's:
   `resultHost` (`snapshot.ts`) reads it off the url that result shows, and every site that replaces the url —
-  resolve's fresh open, resolve's cache hit — recomputes it in the same statement, because a field a page can
-  write is a field a page can forge. The engine's `cite:` line is page content and stays on the result as
+  a content visit's fresh open and its cache-hit twin — recomputes it in the same statement, because a field a
+  page can write is a field a page can forge. The engine's `cite:` line is page content and stays on the result as
   `cite`, never as an attribution.
 - **Address guard** — the rule in `net-policy.ts` that refuses tabs at non-http urls, `blockedHosts`
   matches, and internal addresses. Enforced inside `GatewayClient`, at both ends of a navigation: on the
   url handed to `openTab`, and on the destination any response reports — the one `/tabs/open` returns and
-  the one every `/snapshot` returns, so `read`, both search engines and `resolve` inherit it without
-  writing it. The snapshot half is the load-bearing one: a gateway that reports no url at open leaves the
+  the one every `/snapshot` returns, so `read`, both search engines and search's content visits inherit it
+  without writing it. The snapshot half is the load-bearing one: a gateway that reports no url at open leaves the
   open-time check comparing a string with itself, and a page that moves after the tab opened only ever
   shows up in a snapshot. It fails closed: a snapshot that reports no destination is checked against the
   tab list, and if nothing will say where the tab is, the read refuses with `destination_unreported`
   rather than return content that cannot be placed under the url we asked for.
-- **Resolve** — opt-in follow-through that turns `goto` URLs into final URLs using concurrent tabs.
+- **Content visit** — search's per-result fetch when a call asks for `content`. The pool is three wide and
+  writes each answer back at the index it was asked from, so rank order survives the concurrency. A visit
+  *is* a `read` — same guard, same settle, same cache — not a second fetch that can drift from the first.
 - **Age bound** — what a caller may ask the page cache for: *serve an entry only while its age is strictly
   below this number*, so `0` never serves. One word at both layers, `maxAgeMs` at the tool and `maxAgeMs` in
   `src/cache.ts` → `export interface ReadBound`. It is a bound and never an eviction: `src/cache.ts` → `peek`

@@ -100,7 +100,9 @@ export interface Extension {
 }
 
 export const SEARCH_DESCRIPTION =
-  "Search the web through a Camoufox browser gateway. Returns ranked titles, urls and snippets. Set resolve:true when you need clean final urls (costs one extra page load per result).";
+  "Search the web through a Camoufox browser gateway. Returns ranked titles, urls and snippets. " +
+  "Pass content:true when you are evaluating results or choosing which pages to read — it visits the top results and returns their text beside the pointers (one extra page load per visited result, each bounded by perResultMaxChars, your search.defaultPerResultMaxChars by default). " +
+  "A bare url list is cheaper without it, and no config turns it on: content is asked per call.";
 export const READ_DESCRIPTION =
   "Read a web page through a Camoufox browser gateway so JavaScript-rendered pages work. " +
   "Thin pages are re-snapshotted until they stop growing; pass waitFor (a CSS selector) for content that renders late. " +

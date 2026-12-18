@@ -229,20 +229,25 @@ test("the parameter objects match what README documents", () => {
   }
 });
 
-test("README states the read signature the schema actually declares", () => {
+test("README states the signatures the schemas actually declare", () => {
   // The signature line is what a reader copies into a call, and it is the one place the whole parameter
   // list is written down outside the schema. Read off `README.md` rather than kept beside it: a second
   // copy of a list is a list that drifts, which is the same defect the description tests above exist for.
+  // Search's copy drops `resolve` on purpose: the slot exists only so a stale call reaches the refusal,
+  // and a signature offering a parameter the tool refuses would be a promise the code breaks.
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const signature = readme.match(/^### `camoufox_read\(([^)]*)\)`$/mu);
-  assert.ok(signature, "README still carries the camoufox_read signature line");
 
-  const documented = signature[1].split(", ").map((entry) => entry.trim().replace(/\?$/u, ""));
-  assert.deepEqual(
-    documented,
-    Object.keys(registered().byName.camoufox_read.parameters.properties),
-    "the order in README is the order the schema declares, and neither has a parameter the other lacks",
-  );
+  for (const [tool, dropped] of [["camoufox_read", []], ["camoufox_search", ["resolve"]]]) {
+    const signature = readme.match(new RegExp(`^### \`${tool}\\(([^)]*)\\)\`$`, "mu"));
+    assert.ok(signature, `README still carries the ${tool} signature line`);
+
+    const documented = signature[1].split(", ").map((entry) => entry.trim().replace(/\?$/u, ""));
+    assert.deepEqual(
+      documented,
+      Object.keys(registered().byName[tool].parameters.properties).filter((key) => !dropped.includes(key)),
+      `the order in README is the order the schema declares, and neither has a parameter the other lacks (${tool})`,
+    );
+  }
 });
 
 test("every parameter is described before anything dereferences it", () => {
@@ -284,9 +289,22 @@ test("descriptions come from the core, not a second copy that can rot", () => {
   assert.equal(byName.camoufox_read.description, READ_DESCRIPTION);
 
   // The model only sees this text, so the choices it has to know about have to be in it.
-  // The `/resolve:true/` anchor retired with the param (U1 refused it, U2 built `content`); the
-  // description's own rewrite — teaching the model when to ask for content — lands with U8.
+  // The `/resolve:true/` anchor retired with the param (U1 refused it, U2 built `content`); U8 replaced
+  // it with the teaching that took its place — a model that never learns `content:true` exists never
+  // pays for it, and one that never learns the per-call rule pays for it on calls that needed no visit.
   assert.match(byName.camoufox_search.description, /titles/u);
+  assert.match(byName.camoufox_search.description, /content:true/u, "the param has to be named, or nobody calls it");
+  assert.match(byName.camoufox_search.description, /per call/iu, "and the per-call opt-in is said here or nowhere");
+  assert.match(
+    byName.camoufox_search.description,
+    /search\.defaultPerResultMaxChars/u,
+    "the per-result budget is named as a key, not quoted as a number",
+  );
+  assert.equal(
+    byName.camoufox_search.description.includes(String(DEFAULT_CONFIG.search.defaultPerResultMaxChars)),
+    false,
+    `"${byName.camoufox_search.description}" quotes a number a user's config can contradict`,
+  );
   assert.match(byName.camoufox_read.description, /offset/u);
   assert.match(byName.camoufox_read.description, /waitFor/u);
 });
