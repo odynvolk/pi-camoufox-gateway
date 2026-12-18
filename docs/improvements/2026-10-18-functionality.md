@@ -94,7 +94,7 @@ per-result char budget and degrade to snippets on failure.
 > explicit, and the address guard unchanged.
 
 **Shipped on `feat/search-returns-content` (2026-12-17)** — plan
-`docs/plans/2026-12-17-search-returns-content.md`, units U1–U8, commits `2f0162d`..HEAD on that
+`docs/plans/archive/2026-12-17-search-returns-content.md`, units U1–U8, commits `2f0162d`..HEAD on that
 branch — as option A, "read in a loop": a content visit *is* `read`'s own page fetch
 (`readTool(...).read({ url, maxChars, signal })`), so the address guard, destination classify, wall
 detection, settle and the store into the url-keyed page cache are `read`'s and cannot become a second
@@ -523,7 +523,7 @@ timid.
 2. **Is `resolve: true` used in practice**, or is it an escape hatch nobody reaches? That answer
    decides whether 1.1 *replaces* it or sits behind it. **Settled 2026-12-17:** 1.1 replaced it — the
    param is refused rather than deprecated, breaking change accepted on a small user base
-   (`docs/plans/2026-12-17-search-returns-content.md`, decision 2).
+   (`docs/plans/archive/2026-12-17-search-returns-content.md`, decision 2).
 3. **What is the observed real-world rate of each failure code?** `formatError` carries 18 codes and
    the v1 plan records that the read-thin decision was deferred to v2 "for lack of usage data" — and
    nothing collects it. Without it, the choice between scoping a read down (1.2) and giving it a bigger
