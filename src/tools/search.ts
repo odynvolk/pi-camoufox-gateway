@@ -424,6 +424,11 @@ export function searchTool(deps: SearchToolDeps) {
         // copy's expiry on the source's clock instead of stamping it born-again now.
         const entry = cache.peek(requestedKey) as unknown as { value: SnapshotResult; ageMs: number } | undefined;
         if (!entry?.value?.url) return;
+        // The copy must BE the page this visit credits — guard where the value arrives, not on the
+        // caller's promise that the key still holds it. A peeked page from any other destination is
+        // a different page wearing this one's name, and the follow-up `read(destination)` would be
+        // served that page and its age.
+        if (entry.value.url !== destination) return;
         if (pageChars(entry.value) < config.read.settleMinChars) return;
         cache.set(destinationKey, entry.value as unknown as CachedSearch, config.cache.pageMs, { ageMs: entry.ageMs });
       }
@@ -464,6 +469,15 @@ export function searchTool(deps: SearchToolDeps) {
 
       async function readVisit(result: SearchedResult): Promise<SearchedResult> {
         try {
+          // A cache-hit visit does no I/O, so nothing downstream consults the signal — without this
+          // seam check, an aborted caller keeps receiving blocks it cancelled (ocr r1). Mirrors
+          // `settle.ts` → `cancellation`: a signal that aborted with a `GatewayError` reason keeps it.
+          if (params.signal?.aborted) {
+            const reason = params.signal.reason;
+            throw reason instanceof GatewayError
+              ? reason
+              : new GatewayError("aborted", "the search was cancelled before visiting the result");
+          }
           // No read knobs cross: the visit passes only what the plan lets it pass (decision 7), so
           // every visit is cache-eligible and `key` is always defined inside `read`.
           const visit = await reader.read({

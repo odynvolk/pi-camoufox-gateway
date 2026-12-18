@@ -1407,6 +1407,26 @@ test("content: an abort mid-visit propagates the aborted code, the queued visits
   );
 });
 
+test("content: a caller aborted before a cache-answered visit is answered with aborted, not with the cached blocks", async (t) => {
+  // (ocr r1) A cache-hit visit does no I/O, so nothing downstream consults the signal — without a
+  // check at the visit seam, an aborted caller keeps receiving blocks it cancelled. Warm first so
+  // every visit lands on the cache, then abort BEFORE the call: this is the path the mid-visit
+  // abort test cannot reach, because its visits navigate.
+  const { tool } = setup(t, await contentSerpFakeOptions());
+  await tool.search({ query: CONTENT_QUERY, content: true });
+
+  const controller = new AbortController();
+  controller.abort();
+  const error = await tool
+    .search({ query: CONTENT_QUERY, content: true, signal: controller.signal })
+    .catch((thrown) => thrown);
+  assert.equal(
+    error?.code,
+    "aborted",
+    `an aborted caller must be answered with aborted, not five cached blocks — got ${JSON.stringify(error?.code ?? error)}`,
+  );
+});
+
 // --- cache sharing between the two tools (U5) -------------------
 
 test("content: a visit racing a concurrent camoufox_read of the same url costs exactly one tab", async (t) => {
@@ -1478,6 +1498,8 @@ test("content: after a wrapper visit, read(destination) hits the warm without na
 
   const wrapper = await read.read({ url: VISITED_WRAPPED_1 });
   assert.equal(wrapper.fromCache, true, "both keys carry the page");
+  const warmed = cache.peek(`read:${DEST_1}:0:full`);
+  assert.equal(warmed?.value?.url, DEST_1, "the copy is exactly the page of the visit it credits — warm never copies an unrelated entry");
   assert.equal(wrapper.url, DEST_1, "the wrapper key replays the destination too — it stores read's own value");
   assert.ok(wrapper.text.startsWith("BODY-1"));
   assert.equal(openCalls(fake).length, opensAfterSearch, "and that hit opened nothing either");
