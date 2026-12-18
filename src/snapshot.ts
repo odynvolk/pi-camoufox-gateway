@@ -130,6 +130,10 @@ function linkBlocks(text: string): LinkBlock[] {
  */
 const WRAPPER_HOST = "google.com";
 
+// One sentence, two renderers (read's note, a search block's note) — the tail lives here so a
+// reword cannot drift one caller away from the other.
+export const THIN_NOTE_TAIL = "it stopped growing there, so it is thin rather than unfinished";
+
 /**
  * Whether a url is the engine's own redirect wrapper, so only navigating to it reveals where it goes.
  *
@@ -160,10 +164,6 @@ const WRAPPER_HOST = "google.com";
  * An unparseable url is a silence here, as every other host reader in this file treats it: no host, so no
  * wrapper, never a throw.
  */
-// One sentence, two renderers (read's note, a search block's note) — the tail lives here so a
-// reword cannot drift one caller away from the other.
-export const THIN_NOTE_TAIL = "it stopped growing there, so it is thin rather than unfinished";
-
 export function isWrapper(url: string): boolean {
   let parsed: URL;
   try {

@@ -1,6 +1,6 @@
 # Plan: `camoufox_search` returns content — 1.1, replacing `resolve`
 
-> Status: executing
+> Status: done
 
 Branch: `feat/search-returns-content`
 Date: 2026-12-17
@@ -71,7 +71,10 @@ surface, so no source-driven check beyond the fixture is needed.
    `read(destination)` — for exactly the wrapper population this feature serves. A content visit that
    stores therefore also `cache.set` the same page under the **destination** key, gated by `read`'s own
    `storable` rule and using `read`'s `pageCacheKey` posture; `read`'s `warmFullPage` is the precedent
-   for a legitimate second write site. One extra `cache.set` per storable wrapper visit.
+   for a legitimate second write site. One extra `cache.set` per storable wrapper visit. Review F1
+   refinement: the copy **carries the source's age** (`set`'s internal `ageMs` — the layer that owns
+   dating owns it), so warm-on-hit can neither re-date the page nor let the copy outlive the fetch;
+   the age a follow-up `read` prints is the page's, always.
 7. **No read knobs cross.** `region`/`schema`/`fresh`/`maxAgeMs` stay unnameable on search; the content
    call passes only `{ url, maxChars, signal }`, so `key` is always defined (schema/waitForer are the
    key-nullers) and every visit is cache-eligible. Malformed result urls cannot throw un-coded:
@@ -127,9 +130,9 @@ Each unit: RED (failing test first, seen red on unshipped code) → GREEN (minim
   still `resolvable: true`).
 - RED (thin disclosure, review M): a `snapshotScripts` one-frame thin page (below `read.settleMinChars`)
   appears as a content block carrying a thin note (`contentThin` → the block says the page never rose
-  above a skeleton, reusing `read`'s thin wording) — never an undisclosd skeleton.
+  above a skeleton, reusing `read`'s thin wording) — never an undisclosed skeleton.
 - RED: SERP-from-cache line in content mode reads "(the results page was served from cache; N result(s)
-  visited)"; `onProgress`: aggregate `reading N result(s)` leads and is suppressed at zero results,
+  attempted)" (review F4: attempted, not visited — a guard-refused visit opened no tab); `onProgress`: aggregate `reading N result(s)` leads and is suppressed at zero results,
   per-visit notes forward.
 - GREEN: copy `mapWithConcurrency` into `search.ts`; per result, `readTool(deps).read({ url, maxChars,
   signal })` in the pool; destination-key warm (decision 6) via the shared cache with `storable` gating;
