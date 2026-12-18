@@ -196,7 +196,7 @@ function getExtension(ctx: ExtensionContext): Extension {
     baseUrl: config.gatewayUrl,
     ...(config.apiKey ? { apiKey: config.apiKey } : {}),
     timeoutMs: config.timeoutMs,
-    // Applied to every tab the client opens, including search-result url resolution.
+    // Applied to every tab the client opens, including content-mode visits of search results.
     urlPolicy: urlPolicyFromConfig(config),
   });
   const extension = createExtension({

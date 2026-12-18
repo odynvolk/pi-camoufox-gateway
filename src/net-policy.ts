@@ -2,9 +2,9 @@
  * The one place that decides whether a url may be opened in a browser tab.
  *
  * `camofox-browser` enforces no egress policy of its own, so without this guard `camoufox_read` —
- * and `resolve: true`, which opens every url Google handed us — is a request forwarder for internal
- * addresses: a model, or a page that tricks the model, can point us at `169.254.169.254` or a LAN
- * service and read the response back as page text.
+ * and content-mode search, which opens every url Google handed us — is a request forwarder for
+ * internal addresses: a model, or a page that tricks the model, can point us at `169.254.169.254` or a
+ * LAN service and read the response back as page text.
  *
  * The check therefore lives at the choke points every navigation passes through — `GatewayClient.openTab`
  * for the url we were given, and `GatewayClient.snapshot` for the destination the gateway reports — not
@@ -78,8 +78,9 @@ interface ParsedUrl {
  *
  * It is not yet true repo-wide, and saying so is the point. Two of the three readers first named here have
  * since been routed: `src/tools/search.ts → engineLabel` printed a raw hostname and now prints a host this
- * file shaped, and `src/resolve.ts` matched wrapper bytes with its own copy of the predicate and now asks
- * `src/snapshot.ts` → `isWrapper` — both closed under `docs/improvements/2026-10-18-code.md` → `C.5`. What
+ * file shaped, and the retired resolve path matched wrapper bytes with its own copy of the predicate until
+ * it asked `src/snapshot.ts` → `isWrapper` instead — both closed under
+ * `docs/improvements/2026-10-18-code.md` → `C.5`, and the path itself since removed. What
  * remains is `src/tools/read.ts → pageCacheKey`, which keys on `new URL().href`; it decides no ownership and
  * costs only a missed hit, so it is left as found. Recorded here rather than left for the next reader to
  * discover by being bitten — which is how the P1 above happened.
@@ -106,8 +107,8 @@ function parseHttpUrl(url: string): ParsedUrl {
   // The empty-host check has to read the labels, not `!parsed.hostname`: `new URL()` accepts `.` and `..`
   // as hostnames and decodes `%2e` into one, while `normalizeHost` removes only the one terminator it
   // documents — so all of those reach here as a host made of nothing but dots, naming nothing and
-  // resolving nowhere. `resolve` used to publish such a url as a resolved destination with nothing to
-  // attribute it to (C.6).
+  // resolving nowhere. The retired resolve path used to publish such a url as a resolved destination
+  // with nothing to attribute it to (C.6).
   if (!parsed.hostname.split(".").some((label) => label !== "")) {
     throw new GatewayError("blocked_url", `"${url}" has no host to open in a browser tab`);
   }

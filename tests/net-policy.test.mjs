@@ -14,7 +14,6 @@ import { withFakeGateway } from "./helpers/fake_gateway.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { assertHostAllowed, assertTabUrlAllowed, isPrivateHost, urlPolicyFromConfig } from "../src/net-policy.ts";
-import { resolveUrls } from "../src/resolve.ts";
 import { GatewayError } from "../src/errors.ts";
 
 const BASE = "http://gateway.test:9377";
@@ -171,21 +170,9 @@ test("openTab refuses an internal address without making a single request", asyn
   assert.equal(client.openTabCount(), 0);
 });
 
-test("url resolution cannot be used to reach an internal host", async (t) => {
-  // `resolve: true` opens whatever the engine page contained, which is the path a hostile result
-  // would take. It goes through the same choke point, so it inherits the same refusal.
-  const fake = withFakeGateway(t);
-  const client = createGatewayClient({ baseUrl: BASE, timeoutMs: 2000, urlPolicy: OPEN });
-
-  const resolved = await resolveUrls(
-    [{ title: "internal", url: "http://127.0.0.1:9200/_search", host: "127.0.0.1", snippet: "", resolvable: true, engine: "google" }],
-    { client, userId: "u1" },
-  );
-
-  assert.equal(resolved[0].resolved, false);
-  assert.match(resolved[0].resolveError, /private_network|internal address/iu);
-  assert.equal(fake.state.calls.filter((c) => c.path === "/tabs/open").length, 0);
-});
+// The case this file used to run through the resolve path — a search result pointing at an internal
+// host, refused by the same choke point with no tab opened — now runs through content visits at
+// `tests/search-tool.test.mjs` → `content: a blocked host and an internal address are refused by the guard, and no tab opens at either`.
 
 test("an allowed internal host is opened by the client once the policy opts in", async (t) => {
   const fake = withFakeGateway(t);
@@ -243,8 +230,8 @@ test("a destination only the snapshot reports is still refused", async (t) => {
   // The hole `openTab`'s re-check cannot cover, and it is not a gateway that will not say: at open the tab
   // genuinely is at the url we asked for, because the move happens after that. So that check compares a
   // string with itself whatever the gateway answers, and the destination it actually reached turns up only
-  // in `/snapshot` — which is also the only destination check the search engines and `resolve` could ever
-  // get, because they do not do it themselves.
+  // in `/snapshot` — which is also the only destination check the search engines and content visits
+  // could ever get, because they do not do it themselves.
   withFakeGateway(t, {
     redirectAfterOpen: new Map([["https://public.test/x", "http://169.254.169.254/latest/meta-data/"]]),
   });

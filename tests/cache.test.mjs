@@ -267,7 +267,7 @@ test("an entry stamped in the future reports age 0, not a negative", (t) => {
 });
 
 test("an unbounded get and run behave exactly as they always did", async (t) => {
-  // search.ts and resolve.ts pass no bound, and their behaviour is the tripwire for this unit.
+  // search.ts and its content visits pass no bound, and their behaviour is the tripwire for this unit.
   const cache = createCache();
   const clock = stageClock(t, 1_000_000);
 

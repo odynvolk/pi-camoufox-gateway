@@ -139,10 +139,10 @@ const WRAPPER_HOST = "google.com";
  *
  * Two questions, both asked of the parsed url rather than of its bytes. The host carries the trust:
  * `https://mygoogle.com/goto?url=offer` is a page that put the engine's redirect shape into its own path,
- * and the two callers that establish no ownership of their own ask this of whatever they were handed —
- * `src/resolve.ts` → `!isWrapper(opened.url)` of a destination the gateway reported, and `organicResults`
- * of a link the page wrote. Without the anchor either could keep a stranger's url as the engine's wrapper,
- * and on the resolve side pin that refusal in the url cache for 30 seconds.
+ * and the caller that establishes no ownership of its own asks this of whatever it was handed —
+ * `organicResults` of a link the page wrote. (The retired resolve path asked the same of a destination the
+ * gateway reported, and pinned a wrong refusal in the url cache for 30 seconds.) Without the anchor a
+ * stranger's url could be kept as the engine's wrapper,
  *
  * The path carries the meaning, and the anchor cannot supply it: the shape test under the anchor used to
  * read the whole url as one string, so a url the engine does own was its redirect whenever it merely

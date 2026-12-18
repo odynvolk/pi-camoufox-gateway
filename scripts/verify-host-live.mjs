@@ -2,12 +2,13 @@
  * Live probe for C.4: every reported host is the host of the url that result shows.
  *
  * The suite proves a page cannot name its own host; this proves the derivation still holds against real
- * engines, on both the default path (wrappers unresolved) and resolve: true (urls replaced). Prints every
- * row so a reviewer can see the pairing rather than trust a count.
+ * engines, on both the pointer path (wrappers unresolved) and content mode (urls replaced by the
+ * destination the visit landed on). Prints every row so a reviewer can see the pairing rather than
+ * trust a count.
  *
  * `hostOf` here is deliberately **not** `resultHost` from `src/snapshot.ts`. A gate that judges a value with
  * the function that produced it can only ever agree; this derives the host independently — `new URL()` plus
- * `normalizeHost` — so a `resolve.ts` that forgot to recompute still fails here.
+ * `normalizeHost` — so a content pool that forgot to recompute the host still fails here.
  *
  * Exit codes, because a gate that cannot tell "clean" from "broken" is not a gate:
  *   0  every row honest
@@ -22,7 +23,7 @@ import { createGatewayClient } from "../src/gateway.ts";
 import { createExtension } from "../src/extension.ts";
 
 const PROBE_QUERY = "daijro camoufox github docs";
-const LEGS = [false, true]; // resolve: false, then resolve: true
+const LEGS = [false, true]; // pointers, then content mode — the leg where the host has to follow a destination
 
 const config = loadConfig();
 const client = createGatewayClient({
@@ -48,13 +49,13 @@ let rows = 0;
 let lies = 0;
 let erroredLegs = 0;
 
-for (const resolve of LEGS) {
+for (const content of LEGS) {
   // A dead gateway re-throws out of `extension.search` — the `{ text, details: { error } }` shape is built
   // only at the registration boundary in `src/camoufox-gateway.ts`. Caught here so a leg that never ran
   // prints as itself instead of killing the run as an unhandled rejection, which exits 1 and would look
   // exactly like a found lie. Same convention as `scripts/verify-settle-live.mjs`.
   const outcome = await extension
-    .search({ query: PROBE_QUERY, resolve, n: 5 })
+    .search({ query: PROBE_QUERY, content, n: 5 })
     .catch((error) => error);
   // `engine` and `results` live on `details`, not on the outcome. Reading them off the outcome printed
   // "(none)" and zero rows while the engine was in fact answering.
@@ -62,13 +63,13 @@ for (const resolve of LEGS) {
 
   if (outcome instanceof Error) {
     erroredLegs += 1;
-    console.log(`\n=== engine: (no answer) | resolve: ${resolve} | code=${outcome.code ?? outcome.name} ===`);
+    console.log(`\n=== engine: (no answer) | content: ${content} | code=${outcome.code ?? outcome.name} ===`);
     console.log(`    ${outcome.message}`);
     continue;
   }
 
   console.log(
-    `\n=== engine: ${details.engine ?? "(none)"} | resolve: ${resolve} | code=ok` +
+    `\n=== engine: ${details.engine ?? "(none)"} | content: ${content} | code=ok` +
       `${details.fromCache ? " | cached" : ""} ===`,
   );
   for (const r of details.results ?? []) {
@@ -78,7 +79,7 @@ for (const resolve of LEGS) {
     if (!honest) lies += 1;
     console.log(
       `${honest ? "ok  " : "LIE "} host=${JSON.stringify(r.host)} url-host=${JSON.stringify(expected)}` +
-        ` resolvable=${r.resolvable} resolved=${r.resolved ?? "-"}${
+        ` resolvable=${r.resolvable}${r.content !== undefined ? " visited" : ""}${
           r.cite ? ` cite=${JSON.stringify(String(r.cite).slice(0, 40))}` : ""
         }`,
     );

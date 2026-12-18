@@ -1563,3 +1563,20 @@ test("content: blocks answered from the page cache carry no age claim, while the
   assert.equal(followUp.fromCache, true, "the same page on the read path is named a cache answer");
   assert.equal(typeof followUp.pageAgeMs, "number", "and it carries the age the block was forbidden to invent");
 });
+
+test("content: a full content cycle leaves the retired url: cache namespace without a writer", async (t) => {
+  // The resolve path stored `{ url, resolved, resolveError }` under `url:${wrapper}` — a namespace
+  // that died with it (decision 10). The Cache interface cannot enumerate keys, so the honest
+  // assertion is to peek the exact keys the old writer used and show absence against a cache that
+  // is provably not empty: the same cycle's read: keys are there, the url: keys are not.
+  const { tool, cache } = setup(t, await contentSerpFakeOptions());
+
+  const out = await tool.search({ query: CONTENT_QUERY, content: true });
+
+  assert.equal(out.content, true, "the cycle really was a content one — an empty cache here would prove nothing");
+  const pageKey = (url) => `read:${new URL(url).href}:0:full`;
+  assert.notEqual(cache.peek(pageKey(DEST_1)), undefined, "the cache is not empty — the page namespace has its entries");
+  for (const url of [...CONTENT_VISITED_URLS, DEST_1, DEST_3, POINTER_WRAPPER_6]) {
+    assert.equal(cache.peek(`url:${url}`), undefined, `a writer returned for url:${url} — the resolve namespace is retired`);
+  }
+});

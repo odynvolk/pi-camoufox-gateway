@@ -857,7 +857,7 @@ export function readTool(deps: ReadToolDeps) {
       // resolved, so the closure is filled whenever it is read.
       let producedPage: { full: SnapshotResult; regionHit: boolean } | undefined;
       // The cache is heterogeneous by design, so both directions cast — the same convention
-      // `resolve.ts` uses on it.
+      // the content visits in `search.ts` use on it.
       const snapshot = (await deps.cache.run(
         key,
         async () => {

@@ -22,8 +22,8 @@ export interface GatewayClientOptions {
    */
   timeoutMs: number;
   /**
-   * Url policy applied to *every* tab open, not just the read tool: `resolve: true` opens urls that
-   * came out of a search engine's page, and engine adapters open their own. Defaults to the private
+   * Url policy applied to *every* tab open, not just the read tool: content-mode search opens urls
+   * that came out of a search engine's page, and engine adapters open their own. Defaults to the private
    * address block with no host list.
    */
   urlPolicy?: UrlPolicy;

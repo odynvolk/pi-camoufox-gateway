@@ -80,7 +80,7 @@ Jina's search endpoint exists precisely for this gap:
 > URL, and description provided by the search engine API.
 > — https://github.com/jina-ai/reader
 
-**Scope:** medium. `resolve.ts` already runs a bounded-concurrency tab pool; read already has the
+**Scope:** medium. resolve.ts already runs a bounded-concurrency tab pool; read already has the
 snapshot loop. Add a per-result char budget and degrade to snippets on failure.
 **Reachable:** yes — only `/tabs/open` + `/tabs/{id}/snapshot`, both already wired.
 
@@ -274,7 +274,7 @@ Batch-per-call is the direction the ecosystem is moving — Chrome DevTools MCP'
 "ALWAYS prefer this tool over multiple individual calls … significantly faster, more reliable, and
 reduces turn count."
 
-**Reachable:** yes — `resolve.ts` already does bounded concurrent tabs.
+**Reachable:** yes — resolve.ts already does bounded concurrent tabs.
 
 > ⚠️ **This is where a url allowlist stops being optional.** One prompt-influenced call carrying 8
 > urls, one of them `http://169.254.169.254`, is exactly what the address guard exists for. The

@@ -109,9 +109,9 @@ function normalizeQuery(query: string): string {
  *
  * No fallback here, and none is missing: `organicResults` refuses a url that is not `^https?://` and
  * `isChrome` refuses a link whose host does not parse, so every result reaching this line has a host.
- * The resolve path is held to the same thing rather than trusted with it —
- * `src/resolve.ts` → `if (destination && resultHost(destination)) {` will not publish a destination that
- * has no host to print here. `tests/snapshot.test.mjs` measures the parser half rather than trusting this
+ * The content visit is held to the same thing rather than trusted with it — `read`'s destination guard
+ * will not return a page with no host to attribute, and `answered` recomputes the host off that
+ * destination in the same statement it replaces the url with. `tests/snapshot.test.mjs` measures the parser half rather than trusting this
  * sentence: every block whose host has no non-empty label is dropped where it is built — `https://./x`, and
  * the two shapes the `www.` peel leaves behind, `www..` and `www...` — so nothing arrives here needing a
  * pad. A placeholder is absent on purpose: no result can reach this line without a host, so a fallback would
@@ -206,13 +206,13 @@ export function formatResults(outcome: {
 
 /** The s.jina.ai shape: content for the top five, pointers for the rest. */
 export const CONTENT_RESULT_LIMIT = 5;
-/** Tabs open at once while visiting — the copied pool's own ceiling, as `resolveUrls` kept it. */
+/** Tabs open at once while visiting — the pool's own ceiling, the one it was copied with. */
 const CONTENT_CONCURRENCY = 3;
 
 /**
  * Bounded-concurrency map, answers kept at the index they were asked from.
  *
- * Copied from `resolve.ts`'s `mapWithConcurrency` (decision 10: the pool moves, that file dies).
+ * Copied from the retired resolve path's bounded map (decision 10: the pool moves, that file is gone).
  * Deadline-free on purpose: `read` carries its own budgets, so a second deadline would only compete
  * with them.
  */
@@ -402,7 +402,7 @@ export function searchTool(deps: SearchToolDeps) {
       // search's own strings: a budget cut and a policy cap are different limits with different words.
       const budget = Math.min(wantedPerResult, ceiling);
       const policyCapped = wantedPerResult > ceiling;
-      // The cache is heterogeneous by design — `read` casts against the same object `resolve.ts` did.
+      // The cache is heterogeneous by design — `read` casts against the same object the visits store into.
       const reader = readTool({ client, config, cache: cache as unknown as Cache<unknown>, userId });
 
       /**
