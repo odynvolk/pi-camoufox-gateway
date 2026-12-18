@@ -53,8 +53,10 @@ surface, so no source-driven check beyond the fixture is needed.
 4. **Per-result degradation; `aborted` alone propagates.** A failed visit degrades that result to its
    pointer line plus a reason naming the exact `GatewayError.code` the visit threw — `read`'s vocabulary
    verbatim, no new codes: `consent_wall`, `empty_page`, `parse_error`, `navigation_failed`,
-   `non_html_resource`, `timeout`, `blocked_url`, `destination_unreported`, … (there is no bare `wall`
-   code; tests assert the exact strings). `code === "aborted"` is the caller-cancel channel and
+   `non_html_resource`, `timeout`, `host_blocked`, `private_network`, `destination_unreported`, …
+   (there is no bare `wall` and no `blocked_url` — the guard's actual codes are
+   `host_blocked`/`private_network`, per U4; tests assert the exact strings).
+   `code === "aborted"` is the caller-cancel channel and
    re-throws, so cleanup runs with each read's own quiet-close (cf.
    `cleanup-must-not-inherit-the-aborted-signal`).
 5. **Provenance names the destination, never the wrapper.** Each content block prints the destination
@@ -110,7 +112,7 @@ Each unit: RED (failing test first, seen red on unshipped code) → GREEN (minim
   with a live content-mode check (`content: true` returns attributed text; live suite must not rot
   silently on a param `npm test` cannot see).
 
-### U2 — content mode happy path (`src/tools/search.ts`, `tests/search-tool.test.mjs`, `tests/camoufox-gateway.test.mjs`)
+### U2 — content mode happy path (`src/tools/search.ts`, `src/camoufox-gateway.ts`, `tests/search-tool.test.mjs`, `tests/camoufox-gateway.test.mjs`)
 
 - RED (fake gateway `pageContents`): `content: true` visits top `min(n,5)` — call-log shows exactly
   those `openTab`s, rank order preserved under the pool (index-pinned, concurrency 3), results 6–10
@@ -132,6 +134,10 @@ Each unit: RED (failing test first, seen red on unshipped code) → GREEN (minim
   `formatResults` gains the content block; `SearchOutcome`/`SearchOutputSchema`/`searchResult` grow
   per-result fields (`content?`, `contentTruncated?`, `contentCappedAt?`, `contentThin?`,
   `visitError?: { code, message }`).
+- GREEN: the schema `resolve` slot's description becomes the removal note ("removed — use content")
+  so a stale caller sees the truth in the tool's own contract (U1 note; U2 already edits this schema).
+- GREEN: fill the live-mode TODO `tests/live.mjs` holds at the retired resolve case's position
+  (U1 left it pinned): `content: true` live returns attributed text.
 - RED (`tests/camoufox-gateway.test.mjs`): the pinned parameter-object list gains `content`,
   `perResultMaxChars` (and `resolve` remains — the refusal slot); the "descriptions come from the
   core" regex drops its `/resolve:true/` anchor; the two new parameters satisfy the file's own
@@ -199,7 +205,8 @@ Each unit: RED (failing test first, seen red on unshipped code) → GREEN (minim
   its 600s/30s TTLs, `resolveError` in every wire type; `tests/resolve.test.mjs` retires — its
   still-true pins (pool order, concurrency, host recompute-on-write **including the three-branch
   `resolvable` pins** — fresh open clears, cache-hit clears, cached refusal keeps) re-homed to U2's
-  REDs; count the pins before deleting so none vanishes silently.
+  REDs; count the pins before deleting so none vanishes silently. `scripts/verify-host-live.mjs` runs
+  a dead `resolve: true` leg and prints `r.resolved` (U1 note) — retire that leg here too.
 - Stale comments naming the dead path go here: `src/gateway.ts` (`urlPolicy` doc mentions
   "`resolve: true` opens urls…"), `src/net-policy.ts` header, `src/camoufox-gateway.ts`
   (`getExtension` "including search-result url resolution").
