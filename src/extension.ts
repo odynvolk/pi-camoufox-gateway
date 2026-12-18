@@ -8,6 +8,7 @@
 import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig, type RegionName } from "./config.ts";
 import { type Cache } from "./cache.ts";
 import { GatewayError, type GatewayErrorCode } from "./errors.ts";
+import { THIN_NOTE_TAIL } from "./snapshot.ts";
 import { enginesFromConfig, type TriedStep } from "./engines/chain.ts";
 import { type GatewayClient, type GatewayHealth } from "./gateway.ts";
 import { readTool, type ReadOutcome } from "./tools/read.ts";
@@ -64,6 +65,10 @@ export interface SearchToolArgs {
   n?: number;
   engine?: string;
   resolve?: boolean;
+  /** Visit the top results and return their text — opt-in, the resolve path's successor. */
+  content?: boolean;
+  /** Per-visited-page text budget; capped at `read.maxCharsCeiling`. */
+  perResultMaxChars?: number;
 }
 
 export interface ReadToolArgs {
@@ -96,7 +101,9 @@ export interface Extension {
 }
 
 export const SEARCH_DESCRIPTION =
-  "Search the web through a Camoufox browser gateway. Returns ranked titles, urls and snippets. Set resolve:true when you need clean final urls (costs one extra page load per result).";
+  "Search the web through a Camoufox browser gateway. Returns ranked titles, urls and snippets. " +
+  "Pass content:true when you are evaluating results or choosing which pages to read — it visits the top results and returns their text beside the pointers (one extra page load per visited result, each bounded by perResultMaxChars, your search.defaultPerResultMaxChars by default). " +
+  "A bare url list is cheaper without it, and no config turns it on: content is asked per call.";
 export const READ_DESCRIPTION =
   "Read a web page through a Camoufox browser gateway so JavaScript-rendered pages work. " +
   "Thin pages are re-snapshotted until they stop growing; pass waitFor (a CSS selector) for content that renders late. " +
@@ -336,7 +343,7 @@ function renderRead(outcome: ReadOutcome): string {
     notes.push(
       knobs.length
         ? `[page was still only ${pageSize} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
-        : `[page was still only ${pageSize} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
+        : `[page was still only ${pageSize} chars${waited} — ${THIN_NOTE_TAIL}]`,
     );
   }
   if (outcome.waitNote) notes.push(`[${outcome.waitNote}]`);

@@ -8,7 +8,7 @@ talks to it over HTTP.
 
 ## Tools
 
-### `camoufox_search(query, n?, engine?, resolve?)`
+### `camoufox_search(query, n?, engine?, content?, perResultMaxChars?)`
 
 Searches through the browser and returns ranked titles, urls and snippets.
 
@@ -68,8 +68,48 @@ Searches through the browser and returns ranked titles, urls and snippets.
 - **The output counts what it threw away.** A page that carried more than this call returned says so, and
   says which limit did it — your `n`, or the ceiling. Asking for 10 off a page of 12 used to print "10
   result(s)" and read as the whole page, which is the output claiming more than it returned.
-- `resolve: true` turns Google's `google.com/goto?url=…` wrappers into final urls. It costs one
-  extra page load per result and runs at most three tabs at a time, so it is off by default.
+- **`content: true` reads the top results, so the model selects aimed rather than blind.** Each pointer
+  the model has to judge costs a full extra tool call **and** a fresh navigation, and turn count is the
+  dominant cost of a research question. With the flag, the top `min(n, 5)` results come back with
+  attributed text beside their pointers — the s.jina.ai shape, which visits the top five (three tabs at
+  a time) and leaves the rest as pointers. It is **opt-in per call, and no config can default it on**:
+  a default would visit pages nobody asked for, and policy lives with the ask here the way `maxAgeMs`
+  refused a config key for the same reason.
+- **The per-result budget is `search.defaultPerResultMaxChars` (2000), and a bigger ask is capped, not
+  honoured.** `perResultMaxChars` overrides it for one call; a malformed value — a fraction, a zero, a
+  negative, `"1,000"` — is refused `unsupported` before anything is fetched, naming the argument,
+  `maxChars`' idiom. Above `read.maxCharsCeiling` the budget is capped rather than refused, because the
+  ceiling is a policy and not a boundary — and the two limits say so in two different lines:
+  `[content cut at the per-result budget of N, M chars more remain]` when the budget did the cutting,
+  `[per-result budget capped at the read.maxCharsCeiling of N]` when the policy did. Which one fired is
+  the difference between a long page and a limit, and only one of them is a number the caller can move.
+- **A failed visit degrades that result to its pointer line, naming the exact code that failed.** The
+  line carries the `GatewayError.code` the visit's own read threw — `consent_wall`, `non_html_resource`,
+  `timeout`, `navigation_failed`, `host_blocked`, `private_network`, `destination_unreported`,
+  `empty_page`, `parse_error` — `read`'s vocabulary verbatim; search invents no codes of its own. One
+  bad result does not end the call; only `aborted` propagates, because that is the caller-cancel channel
+  and each read closes its own tabs on the way out.
+- **A visited result prints its destination, never the wrapper.** The content block is attributed to the
+  url the visit actually reached, and the result's `url`, `host` and `resolvable` move together in one
+  write — on the fresh open and on the cache-hit twin alike, because the cache-hit branch is exactly
+  where a host once survived the redirect. Pointer-only output is unchanged: wrappers stay raw and
+  marked, and `read` follows them transparently anyway.
+- **A visit is a `read`, and the cache can tell.** Each visit goes through `camoufox_read`'s own fetch —
+  same guard, same settle, same store — and the page lands in `read`'s cache under **both** the requested
+  url and the destination, so the model's natural follow-up `read(destination)` on a wrapper-visited
+  result is a free hit that reports its age. The content blocks themselves claim no age: a page answered
+  from the shared cache cannot vouch for when it was fetched, and the honest age story is the follow-up
+  read's `fromCache` line.
+- **"(the results page was served from cache; N result(s) attempted)" is the one cache line that must not
+  be read as "free".** A cached SERP never means the visits were free — the line says which page was
+  cached and how many results that call still set out to read; *attempted*, because a visit the address
+  guard refused before any tab opened counts as attempted and not as navigated.
+- **`resolve` is removed, and asking for it is refused, not ignored.** It turned Google's
+  `google.com/goto?url=…` wrappers into final urls at one extra page load per result; visited results
+  report their destination automatically now, which is what the param was bought for. A call that still
+  sends it — `true` or `false`, either — comes back `unsupported` naming the replacement: a boolean that
+  only works as `false` is a trap, and silently rounding a cost-bearing ask into the cheaper call would
+  answer a question nobody re-asked.
 
 ### `camoufox_read(url, maxChars?, offset?, waitFor?, schema?, region?, fresh?, maxAgeMs?)`
 
@@ -231,7 +271,8 @@ Environment: `CAMOUFOX_GATEWAY_URL`, `CAMOUFOX_API_KEY`, `CAMOUFOX_CONFIG_PATH`,
 | `read.waitForTimeoutMs` | 5000 | deadline handed to the gateway for an explicit `waitFor`, capped at `timeoutMs` |
 | `read.evaluateTimeoutMs` | 5000 | per-request deadline for the `region` attempt's `/evaluate`, capped at `timeoutMs`; a hang degrades to the full page with a note |
 | `search.maxResults` | 10 | whole number from 1 to 10; refused above, because one engine page is 10 wide and there is no pagination to ask for |
-| `blockedHosts` | `[]` | applied to every destination we open or read back, incl. `resolve: true` and redirects; the gateway enforces none |
+| `search.defaultPerResultMaxChars` | 2000 | per-result text budget for a content-mode visit that omits `perResultMaxChars`; refused above `read.maxCharsCeiling` |
+| `blockedHosts` | `[]` | applied to every destination we open or read back, incl. content-mode visits and redirects; the gateway enforces none |
 | `network.allowPrivateHosts` | `false` | let tabs open loopback/RFC1918/link-local addresses |
 | `timeoutMs` | 30000 | per gateway request |
 
@@ -244,9 +285,12 @@ Values that are individually valid but cannot both be true are refused too, nami
 `read.settlePollMs` has to be below `read.waitForSettleMs` (at or above it the page is polled exactly
 once, and the budget stops meaning anything), `read.waitForTimeoutMs` below `timeoutMs` (the client
 aborts any request at `timeoutMs`, so a longer selector deadline could never be reached),
-`read.evaluateTimeoutMs` below `timeoutMs` (the same abort bounds the region attempt), and
+`read.evaluateTimeoutMs` below `timeoutMs` (the same abort bounds the region attempt),
 `read.defaultMaxChars` at or below `read.maxCharsCeiling` (above it, the default is capped on every
-read that omits `maxChars` — which is most of them, and none of them mentions a ceiling).
+read that omits `maxChars` — which is most of them, and none of them mentions a ceiling), and
+`search.defaultPerResultMaxChars` at or below `read.maxCharsCeiling` (the same silent cap in the
+content budget's clothing: every content visit that omits `perResultMaxChars` would be capped there,
+disclosed only as a cap line).
 
 ## Structured results
 

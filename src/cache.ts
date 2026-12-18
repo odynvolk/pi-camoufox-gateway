@@ -46,7 +46,7 @@ export interface Cache<T> {
   get(key: string): T | undefined;
   /** The reader that may bound a read by age, and the only one that reports how old what it returned is. Never deletes a within-TTL entry. */
   peek(key: string, bound?: ReadBound): CachedEntry<T> | undefined;
-  set(key: string, value: T, ttlMs?: number): void;
+  set(key: string, value: T, ttlMs?: number, options?: { ageMs?: number }): void;
   /** One in-flight producer per key. Failures are never stored. Neither is an `undefined` — that caller still gets its value. */
   run(key: string, produce: () => Promise<T>, ttlMs?: number, options?: RunOptions<T> & ReadBound): Promise<T>;
   get size(): number;
@@ -96,15 +96,22 @@ export function createCache<T = unknown>(): Cache<T> {
       return { value: entry.value, ageMs };
     },
 
-    set(key: string, value: T, ttlMs?: number): void {
+    set(key: string, value: T, ttlMs?: number, options?: { ageMs?: number }): void {
       // The one place the invariant can be established — `entries.set` has no other call site here. Not
       // storing is this file's existing answer to a value that is not worth serving (`shouldStore`, and the
       // clear()-mid-flight path below): the producer's value still reaches its caller, and the next caller
       // is free to produce again. Throwing would fail a tool call over a cache quirk.
       if (value === undefined) return;
 
+      // `ageMs` dates a COPY at its source's age (the destination-key warm): the copy expires when the
+      // source expires and a later `peek` tells the truth about the page. A copy older than the whole
+      // ttl is not worth serving — same "not storing" posture as above, it simply never lands.
+      const ttl = ttlMs ?? DEFAULT_TTL_MS;
+      const ageMs = Math.min(Math.max(0, options?.ageMs ?? 0), ttl);
+      if (ageMs >= ttl) return;
+
       const now = Date.now();
-      entries.set(key, { value, storedAt: now, expiresAt: now + (ttlMs ?? DEFAULT_TTL_MS) });
+      entries.set(key, { value, storedAt: now - ageMs, expiresAt: now + (ttl - ageMs) });
       prune(now);
     },
 

@@ -211,7 +211,7 @@ test("a shutdown over a context that cannot answer still says so", async () => {
 test("the parameter objects match what README documents", () => {
   const { byName } = registered();
 
-  assert.deepEqual(Object.keys(byName.camoufox_search.parameters.properties).sort(), ["engine", "n", "query", "resolve"]);
+  assert.deepEqual(Object.keys(byName.camoufox_search.parameters.properties).sort(), ["content", "engine", "n", "perResultMaxChars", "query", "resolve"]);
   assert.deepEqual(Object.keys(byName.camoufox_read.parameters.properties).sort(), ["fresh", "maxAgeMs", "maxChars", "offset", "region", "schema", "url", "waitFor"]);
 
   // Making a key optional is a contract change the model cannot see; only `query` and `url` need
@@ -229,20 +229,25 @@ test("the parameter objects match what README documents", () => {
   }
 });
 
-test("README states the read signature the schema actually declares", () => {
+test("README states the signatures the schemas actually declare", () => {
   // The signature line is what a reader copies into a call, and it is the one place the whole parameter
   // list is written down outside the schema. Read off `README.md` rather than kept beside it: a second
   // copy of a list is a list that drifts, which is the same defect the description tests above exist for.
+  // Search's copy drops `resolve` on purpose: the slot exists only so a stale call reaches the refusal,
+  // and a signature offering a parameter the tool refuses would be a promise the code breaks.
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const signature = readme.match(/^### `camoufox_read\(([^)]*)\)`$/mu);
-  assert.ok(signature, "README still carries the camoufox_read signature line");
 
-  const documented = signature[1].split(", ").map((entry) => entry.trim().replace(/\?$/u, ""));
-  assert.deepEqual(
-    documented,
-    Object.keys(registered().byName.camoufox_read.parameters.properties),
-    "the order in README is the order the schema declares, and neither has a parameter the other lacks",
-  );
+  for (const [tool, dropped] of [["camoufox_read", []], ["camoufox_search", ["resolve"]]]) {
+    const signature = readme.match(new RegExp(`^### \`${tool}\\(([^)]*)\\)\`$`, "mu"));
+    assert.ok(signature, `README still carries the ${tool} signature line`);
+
+    const documented = signature[1].split(", ").map((entry) => entry.trim().replace(/\?$/u, ""));
+    assert.deepEqual(
+      documented,
+      Object.keys(registered().byName[tool].parameters.properties).filter((key) => !dropped.includes(key)),
+      `the order in README is the order the schema declares, and neither has a parameter the other lacks (${tool})`,
+    );
+  }
 });
 
 test("every parameter is described before anything dereferences it", () => {
@@ -284,9 +289,54 @@ test("descriptions come from the core, not a second copy that can rot", () => {
   assert.equal(byName.camoufox_read.description, READ_DESCRIPTION);
 
   // The model only sees this text, so the choices it has to know about have to be in it.
-  assert.match(byName.camoufox_search.description, /resolve:true/u);
+  // The `/resolve:true/` anchor retired with the param (U1 refused it, U2 built `content`); U8 replaced
+  // it with the teaching that took its place — a model that never learns `content:true` exists never
+  // pays for it, and one that never learns the per-call rule pays for it on calls that needed no visit.
+  assert.match(byName.camoufox_search.description, /titles/u);
+  assert.match(byName.camoufox_search.description, /content:true/u, "the param has to be named, or nobody calls it");
+  assert.match(byName.camoufox_search.description, /per call/iu, "and the per-call opt-in is said here or nowhere");
+  assert.match(
+    byName.camoufox_search.description,
+    /search\.defaultPerResultMaxChars/u,
+    "the per-result budget is named as a key, not quoted as a number",
+  );
+  assert.equal(
+    byName.camoufox_search.description.includes(String(DEFAULT_CONFIG.search.defaultPerResultMaxChars)),
+    false,
+    `"${byName.camoufox_search.description}" quotes a number a user's config can contradict`,
+  );
   assert.match(byName.camoufox_read.description, /offset/u);
   assert.match(byName.camoufox_read.description, /waitFor/u);
+});
+
+test("content mode's parameters follow the conventions their siblings set", () => {
+  // The two new params join the file's own contract: a numeric param declares the type the guard
+  // actually holds, descriptions name overridable settings instead of quoting numbers a config file
+  // can contradict, and the `resolve` slot — kept only so a stale call reaches the refusal — says in
+  // its own description that it is gone.
+  const search = registered().byName.camoufox_search.parameters.properties;
+
+  assert.equal(search.content.type, "boolean");
+  assert.equal(search.perResultMaxChars.type, "integer", "the guard refuses a fraction, a negative and any string, so the schema may not offer one");
+
+  assert.match(search.content.description, /top 5/u, `"${search.content.description}" does not say how many results get content`);
+  // Review F2: the description is held to the guard it actually holds — `false` and absence are
+  // working calls pinned by the suite, so the sentence may not claim they are refused.
+  assert.doesNotMatch(search.content.description, /anything but true/iu, "false is the working explicit no — the description must not refuse it");
+  assert.match(search.content.description, /not a boolean/iu, "the refusal it does perform: a value that is not a boolean");
+
+  assert.match(search.resolve.description, /removed/iu, "the slot says the param is gone, not merely unused");
+  assert.match(search.resolve.description, /content/u, "and points at the replacement from the tool's own contract");
+
+  assert.match(search.perResultMaxChars.description, /1 or more/u, `"${search.perResultMaxChars.description}"`);
+  assert.match(search.perResultMaxChars.description, /unsupported/u, "and says how a refusal is coded");
+  assert.match(search.perResultMaxChars.description, /read\.maxCharsCeiling/u, "the ceiling belongs in the same sentence as the budget it bounds");
+  assert.match(search.perResultMaxChars.description, /search\.defaultPerResultMaxChars/u, "the default is named as a key, not quoted as a number");
+  assert.equal(
+    search.perResultMaxChars.description.includes(String(DEFAULT_CONFIG.read.maxCharsCeiling)),
+    false,
+    `"${search.perResultMaxChars.description}" quotes a number a user's config can contradict`,
+  );
 });
 
 test("the read description tells the model a staleness tolerance is one it can ask for", () => {
@@ -830,6 +880,88 @@ test("a degraded region read reaches structuredContent, not just the prose", asy
   );
 });
 
+test("a degraded content visit keeps its exact code in structuredContent", async (t) => {
+  // `visitError` is declared by the search output schema and copied field by field by `searchResult`,
+  // and `assertDeclaredBy` cannot see an optional key no call ever produced. One consent wall, one
+  // suffix refusal, one readable page — the codes are `read`'s, verbatim, at the registration boundary.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  const query = "structured-degrade";
+  const ok = "https://ok.test/page";
+  const wall = "https://wall.test/page";
+  const pdf = "https://files.test/facts.pdf";
+  const serp = [ok, wall, pdf]
+    .map((url, i) => `- link "S ${i + 1}" [e${i + 2}]:\n  - /url: ${url}\n  - text: snippet ${i + 1}`)
+    .join("\n");
+  withFakeGateway(t, {
+    pageContents: new Map([
+      [await engineResultsUrl("google", query), serp],
+      [ok, `BODY\n${"filler ".repeat(300)}`],
+      [wall, '- main:\n  - heading "Before you continue to Google" [level=1]\n  - text: confirm you are not a robot'],
+      [pdf, "%PDF-1.4 bytes nobody should snapshot"],
+    ]),
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-u4-degraded");
+
+  const search = await byName.camoufox_search.execute("id", { query, content: true }, undefined, undefined, ctx);
+
+  assert.equal(search.isError, undefined, "a degraded visit must not fail the call");
+  assert.equal(typeof search.structuredContent.results[0].content, "string", "the readable result carries its block");
+  assert.equal(search.structuredContent.results[1].visitError.code, "consent_wall");
+  assert.equal(search.structuredContent.results[2].visitError.code, "non_html_resource");
+  assert.equal(search.structuredContent.results[1].content, undefined, "a degraded result carries no block");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "a content search with degraded visits");
+});
+
+test("an aborted content search reaches pi as a failedSearch carrying the aborted code", async (t) => {
+  // The `failure()` frame's coverage for the one code content mode re-throws: a cancel mid-visit must
+  // land as `isError` with the empty search frame and `aborted`, not as a half-visited outcome. The
+  // cancel rides pi's own signal, fired from the first forwarded visit-open note.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377" });
+  const query = "structured-abort";
+  const urls = ["a", "b", "c"].map((letter) => `https://abort-${letter}.test/page`);
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const serp = urls
+    .map((url, i) => `- link "A ${i + 1}" [e${i + 2}]:\n  - /url: ${url}\n  - text: snippet ${i + 1}`)
+    .join("\n");
+  const fake = withFakeGateway(t, {
+    pageContents: new Map([[await engineResultsUrl("google", query), serp]]),
+    snapshotScripts: new Map(urls.map((url) => [url, [skeleton, `BODY-${url}\n${"filler ".repeat(300)}`]])),
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-u4-abort");
+  const controller = new AbortController();
+  let cancelScheduled = false;
+
+  const search = await byName.camoufox_search.execute(
+    "id",
+    { query, content: true },
+    controller.signal,
+    (update) => {
+      // The first visit-open note: the SERP is already served, the visits have begun.
+      if (!cancelScheduled && /^opening /u.test(update?.content?.[0]?.text ?? "")) {
+        cancelScheduled = true;
+        setTimeout(() => controller.abort(), 30);
+      }
+    },
+    ctx,
+  );
+
+  assert.equal(search.isError, true, "a cancelled call reaches pi as a tool failure");
+  assert.equal(search.structuredContent.error.code, "aborted");
+  assert.deepEqual(search.structuredContent.results, [], "the failedSearch frame, not a half-visited outcome");
+  assert.deepEqual(search.structuredContent.tried, []);
+  assert.equal(search.structuredContent.query, query, "the query a script asked for survives the cancel");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "an aborted camoufox_search");
+
+  // The visits in flight close through their own quiet `finally`; give those DELETEs their turn
+  // before the hooks count. A real leak never clears, so this waits out closes, not missing ones.
+  for (let attempt = 0; attempt < 40 && fake.liveTabs().length > 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(fake.liveTabs(), [], "no tab survived the cancel");
+});
+
 test("a region hit reaches structuredContent, not just the prose", async (t) => {
   // The hit counterpart of the degrade above: `regionApplied` and `regionPageChars` are the fields
   // F2 added, and the registration boundary is where a script reads them.
@@ -1170,4 +1302,46 @@ test("the age helper switches to seconds from one second up, and rounds up", () 
   // Rounded *up*: a page aged down is a page claimed younger than it is, and the whole point of the
   // sentence is to let the model judge staleness it cannot measure itself.
   assert.equal(describeAge(1_500), "2s");
+});
+
+test("the content fields reach structuredContent, not just the prose", async (t) => {
+  // The `assertDeclaredBy` guard cannot see an optional key no call ever produces, so the five per-result
+  // content fields — block, truncation, cap, thin, and the visit's failure — are produced here, at the
+  // registration boundary that maps `structuredContent` field by field. One SERP drives all five: a long
+  // page over the ceiling, a redirect to a pdf, and a one-frame skeleton.
+  withConfigFile(t, { gatewayUrl: "http://gateway.test:9377", read: { waitForSettleMs: 60, settlePollMs: 20 } });
+  const long = "z".repeat(45_000);
+  const skeleton = '- heading "Loading" [level=1]\n  - text: still loading';
+  const wrapper = "https://www.google.com/goto?url=WIRE2";
+  const pdf = "https://files.test/report.pdf";
+  const serp = [
+    '- link "Long one" [e2]:\n  - /url: https://read-1.test/page\n  - text: over the ceiling',
+    `- link "File two" [e3]:\n  - /url: ${wrapper}\n  - text: a pdf wearing a result`,
+    `- link "Thin three" [e4]:\n  - /url: https://thin.test/page\n  - text: never renders`,
+  ].join("\n");
+  withFakeGateway(t, {
+    pageContents: new Map([
+      [await engineResultsUrl("google", "content-wire"), serp],
+      ["https://read-1.test/page", long],
+      [pdf, "a pdf that should never be snapshotted"],
+    ]),
+    snapshotScripts: new Map([["https://thin.test/page", [skeleton]]]),
+    redirects: new Map([[wrapper, pdf]]),
+    snapshotLimit: 60_000,
+  });
+  const { byName } = registered();
+  const { ctx } = session("pi-content-wire");
+
+  const search = await byName.camoufox_search.execute("id", { query: "content-wire", content: true, perResultMaxChars: 50_000 }, undefined, undefined, ctx);
+
+  assert.equal(search.isError, undefined, "degradations are per-result, not a failed call");
+  const [capped, degraded, thin] = search.structuredContent.results;
+  assert.equal(capped.content.length, 40_000, "the ceiling bounded the block, and a script can see it");
+  assert.equal(capped.contentCappedAt, 40_000);
+  assert.equal(capped.contentTruncated, true);
+  assert.equal(degraded.content, undefined, "a failed visit brings no block");
+  assert.equal(degraded.visitError.code, "non_html_resource", "and its code is data, not only prose");
+  assert.equal(typeof degraded.visitError.message, "string");
+  assert.equal(thin.contentThin, true, "a skeleton says so to a script as well as to the model");
+  assertDeclaredBy(byName.camoufox_search.outputSchema, search.structuredContent, "a camoufox_search with content");
 });

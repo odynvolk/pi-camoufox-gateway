@@ -27,7 +27,24 @@ const SearchSchema = Type.Object({
       description: `Force one engine. Anything else is refused with code unsupported — an unfamiliar name as "unknown engine", a real one you have switched off as "disabled in your config"`,
     }),
   ),
-  resolve: Type.Optional(Type.Boolean({ description: "Resolve google redirect urls to final urls" })),
+  // The slot stays so a stale call reaches the tool's refusal idiom rather than a generic schema
+  // error; the description is the removal note, so the tool's own contract says the param is gone.
+  resolve: Type.Optional(Type.Boolean({ description: "Removed — use content. Visited results report their destination automatically; content: true is the way to ask for more" })),
+  content: Type.Optional(
+    Type.Boolean({
+      description:
+        "Visit the top 5 results and return their text alongside the pointers (one extra page load per visited result); the rest stay pointers. A value that is not a boolean is refused with code unsupported; false and absence keep the pointers.",
+    }),
+  ),
+  // `Integer` on `n`'s and `maxChars`'s reasoning: the guard refuses a fraction, a negative and any
+  // string. The default is named as a key and the ceiling named by its config path — quoting either
+  // number would be a promise a config file can break.
+  perResultMaxChars: Type.Optional(
+    Type.Integer({
+      description:
+        "Text budget for each visited page in content mode: a whole number of characters, 1 or more — anything else is refused with code unsupported. Defaults to search.defaultPerResultMaxChars and capped at read.maxCharsCeiling",
+    }),
+  ),
 });
 
 const ReadSchema = Type.Object({
@@ -103,8 +120,17 @@ const SearchResultSchema = Type.Object({
   engine: Type.String(),
   ref: Type.Optional(Type.String({ description: "Snapshot ref, valid until the next navigation" })),
   cite: Type.Optional(Type.String({ description: "Display text the page supplied for its own link, shown as-is and never used to attribute one" })),
-  resolved: Type.Optional(Type.Boolean({ description: "True when this call replaced a wrapper with its destination" })),
-  resolveError: Type.Optional(Type.String({ description: "Why a wrapper stayed wrapped" })),
+  // Content mode only: what a visit brought back, attributed to the `url` this result shows.
+  content: Type.Optional(Type.String({ description: "The visited page's text, attributed to this result's url — the destination the visit landed on" })),
+  contentTruncated: Type.Optional(Type.Boolean({ description: "True when the per-result budget cut this page" })),
+  contentCappedAt: Type.Optional(Type.Number({ description: "read.maxCharsCeiling, when it — not the budget — is what bounded this visit" })),
+  contentThin: Type.Optional(Type.Boolean({ description: "True when the visited page never rose above a skeleton" })),
+  visitError: Type.Optional(
+    Type.Object({
+      code: Type.String({ description: "The code the visit's read threw — the same vocabulary camoufox_read speaks" }),
+      message: Type.String({ description: "Why, as the model was told" }),
+    }, { description: "Set when the visit failed; the result stayed a pointer" }),
+  ),
 });
 
 /** The search result as returned. `requested` is deliberately absent: it echoes what was asked, not what came back. */
@@ -170,7 +196,7 @@ function getExtension(ctx: ExtensionContext): Extension {
     baseUrl: config.gatewayUrl,
     ...(config.apiKey ? { apiKey: config.apiKey } : {}),
     timeoutMs: config.timeoutMs,
-    // Applied to every tab the client opens, including search-result url resolution.
+    // Applied to every tab the client opens, including content-mode visits of search results.
     urlPolicy: urlPolicyFromConfig(config),
   });
   const extension = createExtension({
@@ -248,8 +274,11 @@ function searchResult(args: SearchToolArgs, outcome: ToolOutcome<SearchDetails>)
         engine: result.engine,
         ...(result.ref === undefined ? {} : { ref: result.ref }),
         ...(result.cite === undefined ? {} : { cite: result.cite }),
-        ...(result.resolved === undefined ? {} : { resolved: result.resolved }),
-        ...(result.resolveError === undefined ? {} : { resolveError: result.resolveError }),
+        ...(result.content === undefined ? {} : { content: result.content }),
+        ...(result.contentTruncated === undefined ? {} : { contentTruncated: result.contentTruncated }),
+        ...(result.contentCappedAt === undefined ? {} : { contentCappedAt: result.contentCappedAt }),
+        ...(result.contentThin === undefined ? {} : { contentThin: result.contentThin }),
+        ...(result.visitError === undefined ? {} : { visitError: result.visitError }),
       })),
       ...(details.engine === undefined ? {} : { engine: details.engine }),
       tried: structuredTried(details.tried),

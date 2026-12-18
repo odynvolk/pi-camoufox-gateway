@@ -147,7 +147,11 @@ export interface CamoufoxConfig {
     /** Per-request deadline for the `region` attempt's `/evaluate`. An enhancement's bound, not the read's. */
     evaluateTimeoutMs: number;
   };
-  search: { maxResults: number };
+  search: {
+    maxResults: number;
+    /** Per-result text budget in content mode when the caller names none. A default, not a promise: a bigger ask is capped at `read.maxCharsCeiling`, and this key may not exceed it. */
+    defaultPerResultMaxChars: number;
+  };
   /** Hosts `camoufox_read` must never navigate to. Empty means no host policy. */
   blockedHosts: string[];
   network: {
@@ -189,7 +193,7 @@ export const DEFAULT_CONFIG: CamoufoxConfig = {
     waitForTimeoutMs: 5_000,
     evaluateTimeoutMs: 5_000,
   },
-  search: { maxResults: MAX_SEARCH_RESULTS },
+  search: { maxResults: MAX_SEARCH_RESULTS, defaultPerResultMaxChars: 2_000 },
   blockedHosts: [],
   network: { allowPrivateHosts: false },
   timeoutMs: 30_000,
@@ -455,6 +459,15 @@ function mergeOntoDefaults(file: Record<string, unknown>, path: string): Camoufo
       }
       merged.search.maxResults = maxResults;
     }
+    // The `read.defaultMaxChars` posture, validator included: finite and positive here, whole at the
+    // tool — `read`'s `assertMaxCharsUsable` measures the effective budget for the same reason.
+    if (search.defaultPerResultMaxChars !== undefined) {
+      merged.search.defaultPerResultMaxChars = assertFiniteNumber(
+        search.defaultPerResultMaxChars,
+        "search.defaultPerResultMaxChars",
+        path,
+      );
+    }
   }
 
   if (file.blockedHosts !== undefined) merged.blockedHosts = parseBlockedHosts(file.blockedHosts, path);
@@ -477,7 +490,10 @@ function mergeOntoDefaults(file: Record<string, unknown>, path: string): Camoufo
  *   `read.evaluateTimeoutMs` obeys the same rule against `POST /tabs/{id}/evaluate`);
  * - `read.maxCharsCeiling` bounds what one call may ask for, so a `read.defaultMaxChars` above it is a
  *   default that would be capped on every call that omits `maxChars` — including the calls that never
- *   mention a ceiling.
+ *   mention a ceiling;
+ * - the same silent cap reaches the content budget: `search.defaultPerResultMaxChars` above
+ *   `read.maxCharsCeiling` is a default every content visit would be capped at, disclosed only as a
+ *   cap line — the sibling refusal below is why the tool may cap without refusing.
  */
 function assertCoherent(config: CamoufoxConfig, path: string): void {
   if (config.read.waitForSettleMs > 0 && config.read.settlePollMs >= config.read.waitForSettleMs) {
@@ -500,6 +516,17 @@ function assertCoherent(config: CamoufoxConfig, path: string): void {
     fail(
       `${path}: "read.waitForTimeoutMs" (${config.read.waitForTimeoutMs}) must be smaller than "timeoutMs` +
         `" (${config.timeoutMs}): the gateway client aborts a request at timeoutMs`,
+    );
+  }
+  if (config.search.defaultPerResultMaxChars > config.read.maxCharsCeiling) {
+    // The `read.defaultMaxChars` sibling above, in the content budget's clothing: search pre-caps its
+    // visits at the ceiling, so a default above it is a number no visit could ever spend. Both keys
+    // are named because one key alone trips this — raise the default, or lower the ceiling, and the
+    // complaint is about a key nobody wrote. So the remedy has to be in the message.
+    fail(
+      `${path}: "search.defaultPerResultMaxChars" (${config.search.defaultPerResultMaxChars}) cannot exceed "read.maxCharsCeiling` +
+        `" (${config.read.maxCharsCeiling}): the budget would be capped on every content visit that omits perResultMaxChars. ` +
+        `Lower "search.defaultPerResultMaxChars" or raise "read.maxCharsCeiling".`,
     );
   }
   if (config.read.evaluateTimeoutMs >= config.timeoutMs) {

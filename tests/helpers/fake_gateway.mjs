@@ -40,7 +40,6 @@ export function createFakeGateway(options = {}) {
     pageContents: new Map(), // url -> snapshot text
     regionContents: new Map(), // url -> the region text `/evaluate` answers with; never invented for an unregistered url
     evaluateUnmatched: [], // tab.url of every `/evaluate` lookup that found no region — every honest miss, the consumer decides what it means
-    resolveFailures: new Set(), // goto urls that never resolve
     failSnapshot: false,
     failOpen: false,
     redirects: new Map(), // requested url -> final url the browser lands on
@@ -121,7 +120,6 @@ export function createFakeGateway(options = {}) {
   function resolveTarget(url) {
     if (state.redirects.has(url)) return state.redirects.get(url);
     if (!/google\.com\/(goto|url)\?/u.test(url)) return url;
-    if (state.resolveFailures.has(url)) return url;
     return "https://github.com/daijro/camoufox";
   }
 

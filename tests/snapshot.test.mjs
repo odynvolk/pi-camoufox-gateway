@@ -829,10 +829,10 @@ test("the wrapper test asks who the url points at before it asks what the url sa
   // `https://mygoogle.com/goto?url=offer` is a page that put the engine's redirect shape into its own
   // path. That is harmless where the caller has already established host ownership —
   // `src/snapshot.ts` → `return hostIsEngineDomain(host, rule) && !(rule.wrappers && isWrapper(url));` —
-  // and not where it has not: `src/resolve.ts` → `!isWrapper(opened.url)` asks it of a destination the
-  // gateway reported, and keeps such a destination as a wrapper while caching that refusal for 30 seconds;
+  // and not where it has not: the retired resolve path asked it of a destination the gateway reported,
+  // and kept such a destination as a wrapper while caching that refusal for 30 seconds;
   // `organicResults` asks it of a link the page wrote, and flags the link resolvable, which is what makes
-  // a `resolve: true` caller open a tab for it at all. So the host is now asked of the url itself.
+  // a content visit open a tab for it at all. So the host is now asked of the url itself.
   //
   // Anchoring can only shrink what is called a wrapper, so every case that used to answer true still does.
   for (const url of [
@@ -866,8 +866,8 @@ test("the wrapper test asks where the wrapper shape sits in the url, not only wh
   // one string, so a url the engine does own was the engine's redirect whenever it merely carried those
   // bytes — in its query, here, which is where an engine puts a link it is echoing. That is the class the
   // anchor left open, and it is not harmless: `organicResults` sets `resolvable` from this answer, and
-  // `src/resolve.ts` asks the same question of the destination it is handed and calls a page that never
-  // moved a wrapper that stayed one.
+  // the retired resolve path asked the same question of the destination it was handed and called a page
+  // that never moved a wrapper that stayed one.
   //
   // Two directions are pinned, because the fix is a structural test and both halves of a structure can be
   // deleted. Requiring the `url` parameter by name (rather than by the bytes `?url=` sitting right after
@@ -895,8 +895,9 @@ test("the wrapper test asks where the wrapper shape sits in the url, not only wh
 
 test("a google-hosted link whose query merely carries the wrapper's bytes is chrome, not a result to resolve", () => {
   // The parse-time consequence, which is the one the model sees. Under the byte test both links below were
-  // organic results, and the second was flagged `resolvable: true` — so a `resolve: true` caller spent a tab
-  // on google's own search page, and `src/resolve.ts` asked the same predicate about the destination it got
+  // organic results, and the second was flagged `resolvable: true` — so a resolve-era caller spent a tab
+  // on google's own search page, and the retired resolve path asked the same predicate about the
+  // destination it got
   // back and was told it had never left the wrapper. Dropping it here is the right answer twice over: the
   // link is the engine's own UI, and a link that is not the engine's redirect has nothing for a tab to
   // reveal. The wrapper alongside it is the control — the scheme guard and the dedupe are not what answers.

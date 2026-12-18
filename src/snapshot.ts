@@ -130,6 +130,10 @@ function linkBlocks(text: string): LinkBlock[] {
  */
 const WRAPPER_HOST = "google.com";
 
+// One sentence, two renderers (read's note, a search block's note) — the tail lives here so a
+// reword cannot drift one caller away from the other.
+export const THIN_NOTE_TAIL = "it stopped growing there, so it is thin rather than unfinished";
+
 /**
  * Whether a url is the engine's own redirect wrapper, so only navigating to it reveals where it goes.
  *
@@ -139,10 +143,10 @@ const WRAPPER_HOST = "google.com";
  *
  * Two questions, both asked of the parsed url rather than of its bytes. The host carries the trust:
  * `https://mygoogle.com/goto?url=offer` is a page that put the engine's redirect shape into its own path,
- * and the two callers that establish no ownership of their own ask this of whatever they were handed —
- * `src/resolve.ts` → `!isWrapper(opened.url)` of a destination the gateway reported, and `organicResults`
- * of a link the page wrote. Without the anchor either could keep a stranger's url as the engine's wrapper,
- * and on the resolve side pin that refusal in the url cache for 30 seconds.
+ * and the caller that establishes no ownership of its own asks this of whatever it was handed —
+ * `organicResults` of a link the page wrote. (The retired resolve path asked the same of a destination the
+ * gateway reported, and pinned a wrong refusal in the url cache for 30 seconds.) Without the anchor a
+ * stranger's url could be kept as the engine's wrapper,
  *
  * The path carries the meaning, and the anchor cannot supply it: the shape test under the anchor used to
  * read the whole url as one string, so a url the engine does own was its redirect whenever it merely
@@ -253,8 +257,9 @@ function organicResults(blocks: LinkBlock[], engine: string): SearchResult[] {
     //
     // Dropped, not kept with the raw hostname as a last resort: a host of nothing but dots is not an
     // attribution, and printing it would launder an unattributable link into a line that reads as
-    // attributed — the shape C.4 exists to refuse. The resolve path makes the same promise where it writes
-    // its own url (C.6's other half); this is that promise at this write site.
+    // attributed — the shape C.4 exists to refuse. The retired resolve path made the same promise at
+    // its write site (C.6's other half); the content pool in `search.ts` keeps it now, and this is
+    // that promise at this write site.
     if (!host.split(".").some((label) => label !== "")) continue;
     if (isChrome(engine, url)) continue;
     if (seen.has(url)) continue;

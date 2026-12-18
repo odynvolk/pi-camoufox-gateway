@@ -135,8 +135,9 @@ export async function searchWithFallback(
   const startedAt = Date.now();
   // One deadline for the walk, derived from the caller's rather than replacing it: every engine is handed
   // *this* signal, so a second engine cannot start a fresh full deadline after the first burned one, while
-  // a cancel still reaches both. The abort carries its own error as its reason — as `resolve.ts` already
-  // does for its own deadline — because `gateway.ts`'s `abortError` and the settle sleep both surface a
+  // a cancel still reaches both. The abort carries its own error as its reason — as the retired
+  // resolve path already did for its own deadline — because `gateway.ts`'s `abortError` and the settle
+  // sleep both surface a
   // `GatewayError` reason verbatim, which is what stops our budget being reported as a search somebody
   // cancelled.
   const controller = new AbortController();

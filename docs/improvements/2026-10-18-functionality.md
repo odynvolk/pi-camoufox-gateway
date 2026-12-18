@@ -30,7 +30,10 @@ scoping shipped (2026-12-13), for the same kind of reason: its text is the `eval
 had to be reconciled with, and deleting the refusal would have left the shipped item's answer citing
 nothing. 2.3 closed the same way when its classify half shipped (2026-12-16): the split itself — classify
 from the url now, extract when the gateway can — is a decision the code does not record, and its unshipped
-half is filed below as 2.8. Tier 1 now has 1.1 and a closed 1.2; Tier 2 has no 2.4 and closed 2.3 and 2.6.
+half is filed below as 2.8. 1.1 closed the same way when content mode shipped (2026-12-17): its ⚠️ block is
+the acceptance contract the shipped feature honoured — opt-in, per-result budget, per-result url header,
+guard unchanged — and open question 2 below cites the item by name, so deleting it would orphan the answer.
+Tier 1 is now closed — 1.1 and 1.2, both closed in place; Tier 2 has no 2.4 and closed 2.3 and 2.6.
 
 Evidence base: a full functional profile of `src/`, plus the gateway's own recorded OpenAPI
 contract. "Reachable" below means *the gateway does this today and we simply don't call it* — a
@@ -63,7 +66,7 @@ model ask for *less, and the right thing*, per call.
 
 ## Tier 1 — highest value, no gateway changes required
 
-### 1.1 Search that returns content, not just pointers
+### 1.1 — closed: Search that returns content, not just pointers
 
 **Outcome:** one search call returns ranked results *with* readable text, instead of 10 urls the
 model must chase one at a time.
@@ -80,14 +83,43 @@ Jina's search endpoint exists precisely for this gap:
 > URL, and description provided by the search engine API.
 > — https://github.com/jina-ai/reader
 
-**Scope:** medium. `resolve.ts` already runs a bounded-concurrency tab pool; read already has the
-snapshot loop. Add a per-result char budget and degrade to snippets on failure.
+**Scope:** medium. A bounded-concurrency tab pool already existed — src/resolve.ts ran it then, and
+`src/tools/search.ts` runs it now as search's content-fetch pool; read already has the snapshot loop. Add a
+per-result char budget and degrade to snippets on failure.
 **Reachable:** yes — only `/tabs/open` + `/tabs/{id}/snapshot`, both already wired.
 
 > ⚠️ **This is the prompt-injection amplifier.** Today, reading a page is an explicit act the model
 > chose. This makes it implicit — content from pages nobody asked to read enters context in one
 > shot. Accept only with: opt-in, per-result budget, per-result url header so provenance stays
 > explicit, and the address guard unchanged.
+
+**Shipped on `feat/search-returns-content` (2026-12-17)** — plan
+`docs/plans/archive/2026-12-17-search-returns-content.md`, units U1–U8, commits `2f0162d`..HEAD on that
+branch — as option A, "read in a loop": a content visit *is* `read`'s own page fetch
+(`readTool(...).read({ url, maxChars, signal })`), so the address guard, destination classify, wall
+detection, settle and the store into the url-keyed page cache are `read`'s and cannot become a second
+implementation of fetching that drifts.
+
+**What was not taken, each with the reason.** Option B (extract one module that owns "visit a page")
+declined in favor of the table-driven contract suite in `tests/search-content-contract.test.mjs`, which
+drives the same fixtures through both tools and pins one verdict per page — the drift answer is tests,
+not structure. Option C (region-scoped snippets + continuation prefetch) deferred: speculative budget
+spend. No deprecation alias for `resolve` — the param is *refused* `unsupported`, breaking change
+accepted on a small user base; an alias would have charged the old ask the new, larger cost silently.
+And no config key turns content mode on — the model asks per call, the `maxAgeMs` no-config-key
+posture, because a default visits pages nobody asked for. One author-approved addition from the strict
+review: a wrapper visit also warms the **destination** key in the page cache, because otherwise the
+follow-up `read(destination)` — the call this feature exists to aim — misses precisely the wrapper
+population it serves.
+
+**The acceptance conditions above are met by construction, not by policy text.** Opt-in: per call, no
+default can enable it. Per-result budget: `search.defaultPerResultMaxChars`, refused malformed and
+capped — not rounded — at `read.maxCharsCeiling`, with the budget cut and the policy cap disclosed as
+two different lines. Per-result url header: every block is attributed to the destination the visit
+reached, the wrapper never printed for a visited result, while pointer-only output keeps wrappers raw
+and marked. Address guard unchanged: the visit passes no knob that could route around it, and a guard
+refusal degrades one result naming its exact `read` code (`consent_wall`, `non_html_resource`,
+`host_blocked`, `private_network`, `destination_unreported`, …) while only `aborted` ends the call.
 
 ### 1.2 — closed: Scope `read` to a content region
 
@@ -274,7 +306,8 @@ Batch-per-call is the direction the ecosystem is moving — Chrome DevTools MCP'
 "ALWAYS prefer this tool over multiple individual calls … significantly faster, more reliable, and
 reduces turn count."
 
-**Reachable:** yes — `resolve.ts` already does bounded concurrent tabs.
+**Reachable:** yes — `src/tools/search.ts` already runs a bounded concurrent tab pool for content-mode
+visits (the one src/resolve.ts used to run, before the resolve path was deleted).
 
 > ⚠️ **This is where a url allowlist stops being optional.** One prompt-influenced call carrying 8
 > urls, one of them `http://169.254.169.254`, is exactly what the address guard exists for. The
@@ -488,7 +521,9 @@ timid.
 1. **Which identity model is intended** — per-pi-session isolation (current) or a durable per-user
    browser identity? Everything in 2.1 hangs on this and it is decided nowhere in the repo.
 2. **Is `resolve: true` used in practice**, or is it an escape hatch nobody reaches? That answer
-   decides whether 1.1 *replaces* it or sits behind it.
+   decides whether 1.1 *replaces* it or sits behind it. **Settled 2026-12-17:** 1.1 replaced it — the
+   param is refused rather than deprecated, breaking change accepted on a small user base
+   (`docs/plans/archive/2026-12-17-search-returns-content.md`, decision 2).
 3. **What is the observed real-world rate of each failure code?** `formatError` carries 18 codes and
    the v1 plan records that the read-thin decision was deferred to v2 "for lack of usage data" — and
    nothing collects it. Without it, the choice between scoping a read down (1.2) and giving it a bigger

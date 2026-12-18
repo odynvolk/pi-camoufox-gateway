@@ -2,7 +2,8 @@
  * Live smoke test. Skipped unless CAMOUFOX_LIVE=1.
  *
  * The unit suite proves our logic against recorded fixtures. This proves the three things fixtures
- * cannot: the gateway still answers, redirects still resolve, and we still leave no tabs behind.
+ * cannot: the gateway still answers, pages still arrive at a destination the gateway reports, and we
+ * still leave no tabs behind.
  */
 
 import test from "node:test";
@@ -32,10 +33,19 @@ test("live: search returns real results", { skip: !live }, async () => {
   assert.ok(outcome.details.results.every((r) => r.url.startsWith("http")));
 });
 
-test("live: resolve turns wrappers into final urls", { skip: !live }, async () => {
-  const outcome = await extension.search({ query: "daijro camoufox github", resolve: true, n: 3 });
-  const wrapped = outcome.details.results.filter((r) => /google\.com\/goto\?url=/u.test(r.url));
-  assert.equal(wrapped.length, 0, `unresolved urls: ${JSON.stringify(wrapped.map((r) => r.url))}`);
+// The live content-mode case the U1 TODO pinned at the retired resolve case's position: a param
+// `npm test` cannot see must not rot silently here either. `n: 2` keeps it two navigations, not ten.
+test("live: content mode returns attributed text for the top results", { skip: !live }, async () => {
+  const outcome = await extension.search({ query: "camoufox anti-detect browser", n: 2, content: true });
+
+  const visited = outcome.details.results.filter((r) => r.content !== undefined);
+  assert.ok(visited.length > 0, "content mode returned no content block at all");
+  assert.ok(visited.length <= 2, "a call asked for two results and may not claim it visited more");
+  for (const result of visited) {
+    assert.ok(result.content.length > 0, `a content block came back empty for ${result.url}`);
+    assert.match(result.url, /^https:\/\//u, "a visited result names the destination its visit landed on");
+    assert.equal(result.resolvable, false, "where the visit went has been revealed, so the flag goes");
+  }
 });
 
 test("live: read is bounded and says so", { skip: !live }, async () => {
