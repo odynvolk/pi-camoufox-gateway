@@ -5,6 +5,85 @@ items (`A.2`, `B.5`, `D.1`, `E.3`, …) are the open findings in
 [`docs/improvements/2026-10-18-functionality.md`](./docs/improvements/2026-10-18-functionality.md) and
 [`docs/improvements/2026-10-18-code.md`](./docs/improvements/2026-10-18-code.md).
 
+## [0.4.0] - 2026-12-18
+
+Everything merged after v0.3.0 — PRs #33 through #36 — cut as a minor release. The middle digit is earned twice
+over: `camoufox_read` gained a parameter (#33, closing 1.2 — `region`), and `camoufox_search` gained two (#36,
+closing 1.1 — `content`, `perResultMaxChars`). Two caller-facing capabilities on the tool surface is what a minor
+is, and this is the release where both tools stopped being single-purpose: the read tool can scope itself to a
+page's content region, and the search tool can read what it found. One breaking change rides along, stated in
+Changed rather than buried: `search`'s `resolve` parameter is gone. The suite went from **478 passing tests at
+v0.3.0** — re-counted in a detached worktree off the tag, the same discipline as last release — to **571 on this
+checkout**.
+
+### Added
+
+- **1.2 — `region: "article"`: read the article, not the chrome** (#33). `camoufox_read` returned the whole page
+  and the caller's `maxChars` picked a window somewhere in it; on a real site the window was nav and footer more
+  often than not. `region` scopes the read to the DOM content region — the largest non-empty `article`,
+  `main`, `[role=main]` group, and it keeps the *largest* match per group, not the first, because the first
+  `<article>` on a news page is often a sidebar card. It is a **closed token** (`src/config.ts` →
+  `REGION_NAMES`), not a selector the model invents: the ledger's ⚠️ block refused raw `expression`, and
+  [ADR-0004](./docs/adr/0004-closed-token-over-evaluate-is-not-an-evaluate-exposure.md) is the reasoning that a
+  validated closed token over `evaluate` is not an `evaluate` exposure. The scoping runs on a new gateway
+  `/evaluate` route with `waitFor`-shaped degradation and its own deadline — `read.evaluateTimeoutMs` (5000,
+  capped at `timeoutMs`) — and **every miss costs the scoping and not the read**: no match, text too large, a
+  timeout, or a gateway without the route all return the full page with a `regionNote` naming which one it was
+  ([the lesson, written up](./docs/solutions/architecture/a-guard-must-run-where-the-value-arrives-again.md) —
+  the region guard runs at registration, at the cache boundary, and again where the value arrives back).
+  `region` with `schema` is refused together — a scoped read carries no refs for an `x-ref` to point at — and
+  `maxChars`/`offset` keep working, speaking region coordinates. A region hit carries its scoping fact, warms
+  the unscoped entry too (the navigation was already paid), and a page that came back *unscoped* is never
+  stored under the region key.
+- **2.3 (classify half) — a url that names a file is refused before anything opens** (#34). `pdf`, `zip`,
+  images, media, fonts: `camoufox_read` used to navigate to all of them and report whatever came back, which
+  was a wall, a download page, or binary noise. Now there is `code: "non_html_resource"` with
+  `details: { url, suffix }` — refused from the url alone (`src/tools/read.ts`), with the suffix read from the
+  url's *pathname*, so a trailing slash, an encoded dot, a path parameter cannot hide a file, and no host can
+  name one. The vocabulary is closed (`src/config.ts`, in `REGION_NAMES`' posture) and excludes everything a
+  browser renders as text, so it never refuses a page. The redirect destination classifies too, before the tab
+  pays the settle budget, and so does the settle snapshot — no cache write can carry an unclassified
+  destination — while the cache-hit refusal names the caller's own url and claims only what a `peek` can
+  evidence. The extension advice is a claim about this tool, not about browsers: read a page that discusses
+  the file instead. The extract half (actually rendering PDFs) is filed as 2.8, gated on the gateway.
+- **1.1 — `content: true`: search reads, so the model selects aimed rather than blind** (#36). A search used
+  to return 10 pointers and each one cost a full extra tool call *and* a fresh navigation — turn count is the
+  dominant cost of a research question, and this is where it was paid. Now `camoufox_search(query, { content:
+  true })` visits the top results and returns their text, each block attributed to the destination the visit
+  actually reached (the wrapper is never printed for a visited result; pointer-only output keeps wrappers raw
+  and marked, as before). A content visit *is* `read`'s own page fetch — guard, classify, wall detection,
+  settle, cache store — so there is no second fetching implementation to drift, and the table-driven contract
+  suite (`tests/search-content-contract.test.mjs`) drives the same fixtures through both tools and pins one
+  verdict per page. The per-result budget is `search.defaultPerResultMaxChars` (2000) with a per-call
+  `perResultMaxChars` override: refused pre-flight unless a positive integer, and **capped, not rounded, at
+  `read.maxCharsCeiling`** — with the budget cut and the policy cap disclosed as two different note lines. It
+  arrived with the ledger's acceptance conditions met by construction: opt-in per call (no config key can turn
+  it on), per-result budget, per-result url header, address guard untouched. A wrapper visit also warms the
+  *destination* key in the page cache, so the follow-up `read(destination)` — the call this feature exists to
+  aim — hits.
+
+### Changed
+
+- **`search`'s `resolve` parameter is removed, not deprecated** (#36). The param is *refused*
+  (`code: unsupported`) with a message pointing at where the destinations went: content-mode results report
+  their destination automatically. `src/resolve.ts` and its 476-line test file are gone; the bounded-
+  concurrency pool it lent stays — it is `search`'s content-fetch pool now. An alias was declined on purpose:
+  it would have charged the old ask the new, larger cost silently, on a small user base that can read one
+  release note.
+
+### Fixed
+
+- **An aborted caller never receives cached blocks, and a warm copy only copies its own page** (#36, review
+  round). The abort channel propagates — a cancelled content search cannot deliver content that arrived after
+  the cancel — and a copied cache entry carries its source's age, so a shared entry cannot claim freshness it
+  did not earn ([the lesson, written up](./docs/solutions/architecture/a-copied-cache-entry-carries-its-sources-age.md)).
+
+### Notes
+
+- #35 is docs: the guard-coverage solution writeup that 1.2's review produced, filed where the next reader
+  will find it. Every number in this section is measured on this checkout, not inherited: 478 tests at the
+  v0.3.0 tag (re-counted in a detached worktree), 571 here, `tsc --noEmit` clean.
+
 ## [0.3.0] - 2026-11-08
 
 Everything merged after v0.2.2 — PRs #27 through #31 — cut as a minor release. The middle digit is earned by
