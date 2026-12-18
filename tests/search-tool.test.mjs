@@ -8,6 +8,7 @@ import { testConfig } from "./helpers/config.mjs";
 import { createGatewayClient } from "../src/gateway.ts";
 import { urlPolicyFromConfig } from "../src/net-policy.ts";
 import { createCache } from "../src/cache.ts";
+import { stageClock } from "./helpers/clock.mjs";
 import { searchTool } from "../src/tools/search.ts";
 import { readTool } from "../src/tools/read.ts";
 import { enginesFromConfig } from "../src/engines/chain.ts";
@@ -970,7 +971,7 @@ test("content mode says the results page was cached, and how many it still visit
   await tool.search({ query: "camoufox" });
   const pointers = await tool.search({ query: "camoufox" });
 
-  assert.match(content.text, /^\(the results page was served from cache; 5 result\(s\) visited\)$/mu, "the scoped cache line");
+  assert.match(content.text, /^\(the results page was served from cache; 5 result\(s\) attempted\)$/mu, "the scoped cache line");
   assert.equal(/^\(served from cache\)$/mu.test(content.text), false, "and not the pointer path's line, which claims more than it knows");
   assert.match(pointers.text, /^\(served from cache\)$/mu, "the pointer search keeps its own line");
 });
@@ -1364,7 +1365,7 @@ test("content: a stale SERP serving a dead url degrades that result as navigatio
     fake.state.calls.some((c) => c.method === "POST" && c.path === "/tabs/open" && c.body.url === dead),
     "the dead url really was navigated to — the cache line's count must describe visits that happened",
   );
-  assert.match(out.text, /^\(the results page was served from cache; 2 result\(s\) visited\)$/mu, "the cache line keeps its visited count");
+  assert.match(out.text, /^\(the results page was served from cache; 2 result\(s\) attempted\)$/mu, "the cache line keeps its attempted count");
 });
 
 test("content: an abort mid-visit propagates the aborted code, the queued visits never open, and nothing leaks", async (t) => {
@@ -1482,6 +1483,28 @@ test("content: after a wrapper visit, read(destination) hits the warm without na
   assert.equal(openCalls(fake).length, opensAfterSearch, "and that hit opened nothing either");
 });
 
+test("content: an aged repeat visit does not re-date the warm — a follow-up read tells the page's true age", async (t) => {
+  // Review F1: warm-on-cache-hit would re-stamp the destination entry and make the follow-up lie.
+  // A second search whose visits are all answered from the page cache must leave entry dates alone:
+  // the follow-up read's age is measured from the ONE navigation the page actually had.
+  const { tool, client, config, cache } = setup(t, await contentSerpFakeOptions());
+
+  await tool.search({ query: CONTENT_QUERY, content: true });
+  // Stage the clock just short of the page TTL: entries are alive, and any re-set would date the
+  // destination copy HERE, collapsing the follow-up's age to zero.
+  stageClock(t, Date.now() + config.cache.pageMs - 60_000);
+  const second = await tool.search({ query: CONTENT_QUERY, content: true });
+  assert.equal(second.fromCache, true, "the second call is the cache-answered one the warm must not touch");
+
+  const read = readTool({ client, config, cache, userId: "u1" });
+  const destination = await read.read({ url: DEST_1 });
+  assert.equal(destination.fromCache, true, "still a hit — the entry was kept, not rewritten-away");
+  assert.ok(
+    destination.pageAgeMs >= config.cache.pageMs - 60_000,
+    `the cache-hit visit re-dated the warm: age ${destination.pageAgeMs}ms, expected at least ${config.cache.pageMs - 60_000}ms`,
+  );
+});
+
 test("content: a thin visit and a walled visit store nothing under the wrapper key or the destination key", async (t) => {
   // The store rule is `read`'s `storable`, and search's second write may not out-run it: a skeleton
   // or a wall earns neither key. Pinned through the search path — peek proves the absence, and the
@@ -1553,7 +1576,7 @@ test("content: blocks answered from the page cache carry no age claim, while the
   for (const result of cached.results.slice(0, 5)) {
     assert.equal(typeof result.content, "string", "every block under examination really is a cache answer");
   }
-  const body = cached.text.replace(/^\(the results page was served from cache; \d+ result\(s\) visited\)$/mu, "");
+  const body = cached.text.replace(/^\(the results page was served from cache; \d+ result\(s\) attempted\)$/mu, "");
   for (const claim of [/from cache/iu, /fresh/iu, /\bage\b/iu, /pageAgeMs/u, /this copy is/u, /not re-fetched/u, /stale/iu, /fromCache/u]) {
     assert.equal(claim.test(body), false, `the answer claimed ${claim} — a shared hit cannot vouch for fetch time`);
   }

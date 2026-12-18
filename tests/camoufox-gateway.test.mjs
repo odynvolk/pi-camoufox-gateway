@@ -320,6 +320,10 @@ test("content mode's parameters follow the conventions their siblings set", () =
   assert.equal(search.perResultMaxChars.type, "integer", "the guard refuses a fraction, a negative and any string, so the schema may not offer one");
 
   assert.match(search.content.description, /top 5/u, `"${search.content.description}" does not say how many results get content`);
+  // Review F2: the description is held to the guard it actually holds — `false` and absence are
+  // working calls pinned by the suite, so the sentence may not claim they are refused.
+  assert.doesNotMatch(search.content.description, /anything but true/iu, "false is the working explicit no — the description must not refuse it");
+  assert.match(search.content.description, /not a boolean/iu, "the refusal it does perform: a value that is not a boolean");
 
   assert.match(search.resolve.description, /removed/iu, "the slot says the param is gone, not merely unused");
   assert.match(search.resolve.description, /content/u, "and points at the replacement from the tool's own contract");

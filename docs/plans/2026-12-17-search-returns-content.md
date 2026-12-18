@@ -80,7 +80,9 @@ surface, so no source-driven check beyond the fixture is needed.
    text with no freshness or age wording — a shared hit cannot vouch for fetch time (single-flight
    artifact corollary); the honest age story lives in the follow-up `read`'s `fromCache` line (U5 pins
    it). The SERP line in content mode is scoped to what it means: "(the results page was served from
-   cache; N result(s) visited)" — the SERP being cached never means the visits were free.
+   cache; N result(s) attempted)" — the SERP being cached never means the visits were free, and
+   *attempted* is the honest verb: a guard-refused visit opened no tab and may not count as navigated
+   (review F4).
 9. **onProgress: aggregate note leads, per-visit notes forward.** `reading N result(s)` (suppressed when
    zero results — "a count of nothing would be a promise of work not coming", existing posture) leads,
    then each visit's own opening/still-rendering notes forward to `params.onProgress` (sequential

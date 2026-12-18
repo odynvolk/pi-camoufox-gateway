@@ -8,6 +8,7 @@
 import { DEFAULT_CONFIG, isRecord, loadConfig, type CamoufoxConfig, type RegionName } from "./config.ts";
 import { type Cache } from "./cache.ts";
 import { GatewayError, type GatewayErrorCode } from "./errors.ts";
+import { THIN_NOTE_TAIL } from "./snapshot.ts";
 import { enginesFromConfig, type TriedStep } from "./engines/chain.ts";
 import { type GatewayClient, type GatewayHealth } from "./gateway.ts";
 import { readTool, type ReadOutcome } from "./tools/read.ts";
@@ -342,7 +343,7 @@ function renderRead(outcome: ReadOutcome): string {
     notes.push(
       knobs.length
         ? `[page was still only ${pageSize} chars${waited} — likely client-rendered; ${knobs.join(", or ")}]`
-        : `[page was still only ${pageSize} chars${waited} — it stopped growing there, so it is thin rather than unfinished]`,
+        : `[page was still only ${pageSize} chars${waited} — ${THIN_NOTE_TAIL}]`,
     );
   }
   if (outcome.waitNote) notes.push(`[${outcome.waitNote}]`);

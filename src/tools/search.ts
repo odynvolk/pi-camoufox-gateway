@@ -9,7 +9,7 @@ import { searchWithFallback, type TriedStep } from "../engines/chain.ts";
 import type { Engine } from "../engines/types.ts";
 import type { GatewayClient, SnapshotResult } from "../gateway.ts";
 import type { SearchResult } from "../snapshot.ts";
-import { resultHost } from "../snapshot.ts";
+import { resultHost, THIN_NOTE_TAIL } from "../snapshot.ts";
 import type { Cache } from "../cache.ts";
 import { readTool, type ReadOutcome } from "./read.ts";
 
@@ -36,8 +36,8 @@ export interface SearchParams {
   onProgress?: (note: string) => void;
 }
 
-/** What goes into the cache: the facts, no rendering, and no cost — see `settledInMs`. Never holds content: visits happen after the SERP cache decision. */
-export type CachedSearch = Omit<SearchOutcome, "text" | "clampedTo" | "shortBy" | "pageCarried" | "fromCache" | "settledInMs">;
+/** What goes into the cache: the facts, no rendering, and no cost — see `settledInMs`. Never holds content, never a per-call claim: the type drops the visit fields, the request count, and the cache's own verdicts, so a writer that reaches for any of them is a type error — the produce closure stores `{ query, engine, results, tried }` and that is the whole membership. */
+export type CachedSearch = Omit<SearchOutcome, "text" | "clampedTo" | "shortBy" | "pageCarried" | "fromCache" | "settledInMs" | "requested" | "content" | "visited"> & { results: SearchResult[] };
 
 /**
  * A result as this tool reports it: the parsed pointer, plus what a content visit learned.
@@ -198,7 +198,7 @@ export function formatResults(outcome: {
     lines.push(
       outcome.visited === undefined
         ? "(served from cache)"
-        : `(the results page was served from cache; ${outcome.visited} result(s) visited)`,
+        : `(the results page was served from cache; ${outcome.visited} result(s) attempted)`,
     );
   }
   return lines.join("\n");
@@ -411,18 +411,21 @@ export function searchTool(deps: SearchToolDeps) {
        * requested-key entry itself; search adds only the destination-key twin of that same value —
        * no derived fields dressed in from the visit outcome. The entry's existence is `read`'s own
        * `storable` verdict (thin and url-less pages are never stored), re-checked against that bar so
-       * a stale entry cannot smuggle a skeleton under the new key.
+       * a stale entry cannot smuggle a skeleton under the new key. The copy CARRIES THE SOURCE'S AGE
+       * (review F1): the warm is a copy of one navigation, so it expires when the source expires and
+       * a re-warm from a cache-hit visit cannot re-date the page — a nine-minute page stays nine
+       * minutes old in every age it is ever shown.
        */
       function warmDestination(requested: string, destination: string): void {
         const requestedKey = pageKey(requested);
         const destinationKey = pageKey(destination);
         if (requestedKey === destinationKey) return;
-        // `peek` dates what it returns; the page is the entry's value — the same object `read`'s
-        // produce closure stored and its cache-hit branch replays, untouched.
-        const stored = cache.peek(requestedKey)?.value as unknown as SnapshotResult | undefined;
-        if (!stored?.url) return;
-        if (pageChars(stored) < config.read.settleMinChars) return;
-        cache.set(destinationKey, stored as unknown as CachedSearch, config.cache.pageMs);
+        // `peek` dates what it returns, and the date travels with the copy — `set`'s `ageMs` keeps the
+        // copy's expiry on the source's clock instead of stamping it born-again now.
+        const entry = cache.peek(requestedKey) as unknown as { value: SnapshotResult; ageMs: number } | undefined;
+        if (!entry?.value?.url) return;
+        if (pageChars(entry.value) < config.read.settleMinChars) return;
+        cache.set(destinationKey, entry.value as unknown as CachedSearch, config.cache.pageMs, { ageMs: entry.ageMs });
       }
 
       /** One visit, answered: the three location fields and the block are written in one statement. */
@@ -439,7 +442,7 @@ export function searchTool(deps: SearchToolDeps) {
         // but never silent, and the note is `read`'s thin wording.
         const isThin = chars < config.read.settleMinChars;
         if (isThin) {
-          notes.push(`[page was still only ${chars} chars — it stopped growing there, so it is thin rather than unfinished]`);
+          notes.push(`[page was still only ${chars} chars — ${THIN_NOTE_TAIL}]`);
         }
         const block = {
           content: visit.text,

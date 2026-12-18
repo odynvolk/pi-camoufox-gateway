@@ -160,6 +160,10 @@ const WRAPPER_HOST = "google.com";
  * An unparseable url is a silence here, as every other host reader in this file treats it: no host, so no
  * wrapper, never a throw.
  */
+// One sentence, two renderers (read's note, a search block's note) — the tail lives here so a
+// reword cannot drift one caller away from the other.
+export const THIN_NOTE_TAIL = "it stopped growing there, so it is thin rather than unfinished";
+
 export function isWrapper(url: string): boolean {
   let parsed: URL;
   try {
@@ -253,8 +257,9 @@ function organicResults(blocks: LinkBlock[], engine: string): SearchResult[] {
     //
     // Dropped, not kept with the raw hostname as a last resort: a host of nothing but dots is not an
     // attribution, and printing it would launder an unattributable link into a line that reads as
-    // attributed — the shape C.4 exists to refuse. The resolve path makes the same promise where it writes
-    // its own url (C.6's other half); this is that promise at this write site.
+    // attributed — the shape C.4 exists to refuse. The retired resolve path made the same promise at
+    // its write site (C.6's other half); the content pool in `search.ts` keeps it now, and this is
+    // that promise at this write site.
     if (!host.split(".").some((label) => label !== "")) continue;
     if (isChrome(engine, url)) continue;
     if (seen.has(url)) continue;

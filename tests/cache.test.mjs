@@ -144,6 +144,27 @@ test("set keeps every other value, including the ones that are falsy", () => {
 
 const MINUTE = 60_000;
 
+test("a dated set stores the copy at its source's age, and refuses one too old to serve", (t) => {
+  // The seam the destination-key warm was built on (review F1): `ageMs` dates a COPY at its source,
+  // so the copy expires on the source's clock — and a copy that would land already expired never lands.
+  const cache = createCache();
+  const clock = stageClock(t, 1_000_000);
+
+  cache.set("copy", "value", 10 * MINUTE, { ageMs: 9 * MINUTE });
+  clock.advance(MINUTE);
+  assert.equal(cache.peek("copy"), undefined, "age plus one more minute reached the source's expiry — the copy never outlives it");
+
+  cache.set("young", "value", 10 * MINUTE, { ageMs: MINUTE });
+  const peeked = cache.peek("young");
+  assert.equal(peeked?.ageMs, MINUTE, "the copy is born at its source's age, not at zero");
+
+  cache.set("stale", "value", 10 * MINUTE, { ageMs: 10 * MINUTE });
+  assert.equal(cache.peek("stale"), undefined, "a copy older than the whole ttl is not worth serving");
+
+  cache.set("plain", "value", 10 * MINUTE);
+  assert.equal(cache.peek("plain")?.ageMs, 0, "an undated set still dates itself now — the old callers did not move");
+});
+
 test("peek reports how old the entry it returned is", (t) => {
   const cache = createCache();
   const clock = stageClock(t, 1_000_000);

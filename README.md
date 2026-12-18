@@ -100,9 +100,10 @@ Searches through the browser and returns ranked titles, urls and snippets.
   result is a free hit that reports its age. The content blocks themselves claim no age: a page answered
   from the shared cache cannot vouch for when it was fetched, and the honest age story is the follow-up
   read's `fromCache` line.
-- **"(the results page was served from cache; N result(s) visited)" is the one cache line that must not
+- **"(the results page was served from cache; N result(s) attempted)" is the one cache line that must not
   be read as "free".** A cached SERP never means the visits were free — the line says which page was
-  cached and how many results that call still walked.
+  cached and how many results that call still set out to read; *attempted*, because a visit the address
+  guard refused before any tab opened counts as attempted and not as navigated.
 - **`resolve` is removed, and asking for it is refused, not ignored.** It turned Google's
   `google.com/goto?url=…` wrappers into final urls at one extra page load per result; visited results
   report their destination automatically now, which is what the param was bought for. A call that still

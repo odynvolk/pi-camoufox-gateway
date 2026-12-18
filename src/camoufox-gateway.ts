@@ -33,7 +33,7 @@ const SearchSchema = Type.Object({
   content: Type.Optional(
     Type.Boolean({
       description:
-        "Visit the top 5 results and return their text alongside the pointers (one extra page load per visited result); the rest stay pointers. Anything but true is refused with code unsupported",
+        "Visit the top 5 results and return their text alongside the pointers (one extra page load per visited result); the rest stay pointers. A value that is not a boolean is refused with code unsupported; false and absence keep the pointers.",
     }),
   ),
   // `Integer` on `n`'s and `maxChars`'s reasoning: the guard refuses a fraction, a negative and any
